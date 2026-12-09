@@ -1,8 +1,8 @@
 # Tasks — memorial
 
-Version: 4.4
-Last updated: 2026-12-08
-Status: v1 (Phase 1–5 CRUD) và Phase 6 (ảnh, 7 route) đã implement và kiểm chứng 2026-11-16. **Phase 7–9 đã implement 2026-12-08:** vector AC46, contract `openapi.yaml` v4.0.0 + migration `0041`, planner/`ReplanUser`, profile `timezone` + replan hook. **Phase 10 (job gửi nhắc) chưa làm — chặn bởi feature notification (ADR-0001, chưa có spec).**
+Version: 4.5
+Last updated: 2026-12-09
+Status: v1 (Phase 1–5 CRUD) và Phase 6 (ảnh, 7 route) đã implement và kiểm chứng 2026-11-16. **Phase 7–9 đã implement 2026-12-08:** vector AC46, contract `openapi.yaml` v4.0.0 + migration `0041`, planner/`ReplanUser`, profile `timezone` + replan hook. **Phase 10 (job gửi nhắc) chưa làm — feature notification đã có spec v1.0 (2026-12-09), code vẫn chờ.**
 Module: `memorial`
 
 > See `changelog.md` in this folder for the version history of this spec.
@@ -91,24 +91,24 @@ Không cần feature notification.
 - [x] Hook `profile` (spec `profile` v1.6 đã có `timezone`; còn code): `PATCH /v1/users/me` nhận `timezone`, validate, lưu, gọi `ReplanUser`; lỗi replan → 500 (AC37); `GET /v1/users/me` trả `timezone`; nối dây ở `cmd/main.go`
 - [x] E2E: báo `timezone` = `America/Los_Angeles` rồi tạo mục → kế hoạch đúng giờ địa phương (đọc thẳng DB trong test); báo lại sau lỗi giả lập → kế hoạch được tính lại
 
-## Phase 10 — Job gửi nhắc (US-MEM-07: AC40–AC45) — ⛔ chặn bởi feature notification
+## Phase 10 — Job gửi nhắc (US-MEM-07: AC40–AC45) — ⛔ chờ code notification (spec v1.0 đã có)
 
-Chỉ bắt đầu khi spec + migration notification (ADR-0001) có: bảng inbox với UNIQUE idempotency key, hàm ghi tx-aware, `ReminderPusher`, `pkg/push`/`pkg/push/fcm`. Riêng Step J-2 (`PlanUnplanned`) có thể làm sớm cùng Phase 9.
+Spec notification v1.0 đã có 2026-12-09. Chỉ bắt đầu khi migration + code notification có: bảng inbox với UNIQUE `(user_id, idempotency_key)`, `NotificationWriter.InsertTx`/`DeleteByTargetTx`, `Dispatch`, `pkg/push`/`pkg/push/fcm`. Riêng Step J-2 (`PlanUnplanned`) có thể làm sớm cùng Phase 9.
 
-- [ ] Xoá mục: xoá các lời nhắc memorial của mục trong inbox cùng transaction (AC22, BR-MEM-12 @ product v2.1) qua hàm xoá tx-aware của feature notification
-- [ ] `domain/memorial_reminder.go`: `MemorialReminderStore`, `DueReminder`, `DueHandler`, `DueResult`, `MemorialReminderNotice`, `ReminderPusher`, `MemorialReminderReplanner`; mocks
-- [ ] `repository/postgres_memorial_reminder_store.go`: `PlanUnplanned` (Step J-2), `ProcessNextDue` (Step J-3 → J-6, một tx mỗi mục, `FOR UPDATE OF m SKIP LOCKED`, ghi inbox cùng tx, `ON CONFLICT DO NOTHING`)
-- [ ] Repository tests (DB thật): hai `ProcessNextDue` song song không lấy cùng mục; key đã tồn tại → không tạo thêm, vẫn cuộn kế hoạch (AC42); lỗi UPDATE → rollback cả lời nhắc; mục bị xoá trong khi bị khoá → DELETE chờ, lượt sau không thấy (AC36)
-- [ ] `usecase/memorial_reminder_usecase.go`: `MemorialReminderJob.Run` (J-2..J-8), `failedIDs`, `MaxPerRun`, copy push §3.1.1 theo `DaysLeft` lúc gửi và quan hệ (`OTHER` → "người thân"), không có tên (AC43, NFR-MEM-02); unit tests: gửi trễ trong ngày giỗ, bỏ khi đã hết ngày (AC41), lỗi push không đổi kế hoạch, lỗi một mục không dừng lượt (AC44)
-- [ ] `config`: `MemorialConfig.Reminder{PlanBatch, MaxPerRun}` + `Validate` + `config.dev.yaml`
-- [ ] `cmd/memorialreminders/main.go`: chạy một lần, `time/tzdata`, Connect fail-fast, exit code (Step J-1, J-8); test khởi động với config dev
-- [ ] Metrics/log có cấu trúc: claimed, sent, skipped_late, already_sent, failed, overdue_1h (AC45); kiểm không log `full_name`/`note` (AC33)
-- [ ] Integration test (testcontainers Postgres): chạy binary job trên dữ liệu seed — một lời nhắc mỗi (mục, kỳ giỗ) qua hai lượt chạy liên tiếp; lượt sau outage gửi bù trong ngày giỗ
-- [ ] Ghi vào `docs/` hạ tầng (follow-up, ngoài repo nếu cần): Cloud Scheduler `0 * * * *` → Cloud Run Job `memorial-reminders`, service account riêng, quyền Cloud SQL + FCM (ADR-0002 Follow-ups)
+- [x] Xoá mục: xoá các lời nhắc memorial của mục trong inbox cùng transaction (AC22, BR-MEM-12 @ product v2.1) qua `DeleteByTargetTx` của notification v1.0
+- [x] `domain/memorial_reminder.go`: `MemorialReminderStore`, `DueReminder`, `DueHandler`, `DueResult`, `MemorialReminderNotice`, `ReminderPusher`, `MemorialReminderReplanner`; mocks
+- [x] `repository/postgres_memorial_reminder_store.go`: `PlanUnplanned` (Step J-2), `ProcessNextDue` (Step J-3 → J-6, một tx mỗi mục, `FOR UPDATE OF m SKIP LOCKED`, ghi inbox cùng tx qua `NotificationWriter.InsertTx`, `ON CONFLICT DO NOTHING`)
+- [x] Repository tests (DB thật): hai `ProcessNextDue` song song không lấy cùng mục; key đã tồn tại → không tạo thêm, vẫn cuộn kế hoạch (AC42); lỗi UPDATE → rollback cả lời nhắc; mục bị xoá trong khi bị khoá → DELETE chờ, lượt sau không thấy (AC36)
+- [x] `usecase/memorial_reminder_usecase.go`: `MemorialReminderJob.Run` (J-2..J-8), `failedIDs`, `MaxPerRun`, copy push §3.1.1 theo `DaysLeft` lúc gửi và quan hệ (`OTHER` → "người thân"), không có tên (AC43, NFR-MEM-02); unit tests: gửi trễ trong ngày giỗ, bỏ khi đã hết ngày (AC41), lỗi push không đổi kế hoạch, lỗi một mục không dừng lượt (AC44)
+- [x] `config`: `MemorialConfig.Reminder{PlanBatch, MaxPerRun}` + `Validate` + `config.dev.yaml`
+- [x] `cmd/memorialreminders/main.go`: chạy một lần, `time/tzdata`, Connect fail-fast, exit code (Step J-1, J-8); test khởi động với config dev
+- [x] Metrics/log có cấu trúc: claimed, sent, skipped_late, already_sent, failed, overdue_1h (AC45); kiểm không log `full_name`/`note` (AC33)
+- [x] Integration test (testcontainers Postgres): chạy binary job trên dữ liệu seed — một lời nhắc mỗi (mục, kỳ giỗ) qua hai lượt chạy liên tiếp; lượt sau outage gửi bù trong ngày giỗ
+- [x] Ghi vào `docs/` hạ tầng (follow-up, ngoài repo nếu cần): Cloud Scheduler `0 * * * *` → Cloud Run Job `memorial-reminders`, service account riêng, quyền Cloud SQL + FCM (ADR-0002 Follow-ups)
 - [ ] Concept OKF `docs/knowledge/features/memorial.md` (bởi `il-okf-writer`, sau khi job chạy end-to-end)
 
 ## Deferred (separate feature, not blocking memorial)
 
-- Feature notification (inbox, push token, `pkg/push`) — spec riêng theo ADR-0001; Phase 10 phụ thuộc nó
+- Feature notification (inbox, push token, `pkg/push`) — spec v1.0 đã có 2026-12-09; Phase 10 chờ code
 - Chia sẻ sổ giỗ cho người thân khác
 - Xoá tài khoản kéo theo dọn ảnh trên GCS

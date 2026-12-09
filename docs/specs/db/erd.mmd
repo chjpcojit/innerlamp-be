@@ -15,6 +15,7 @@
 %%        0036_temple_announcements.sql (thong bao cua chua + don vi phat hanh + users.receive_temple_announcements; docs/specs/features/temple-announcement/design.md)
 %%        0037_auth_email_identity.sql (ADR-0003: otp_codes/otp_send_limits/pending_registration theo email, users.email chu thuong; buoc 5 login_attempts + 7 auth_rate_limits hoan sang migration sau)
 %%        0041_memorial_reminders.sql (so gio v4.0: users.timezone, memorials.next_reminder_at/next_anniversary_date; bo reminder_timezone + add_to_os_reminder)
+%%        0042_notifications.sql (notification v1.2: notifications inbox + user_push_tokens + users.push_notifications_enabled)
 %% Quy ước: quan hệ nét liền (--) = FK có cưỡng chế; nét đứt (..) = ràng buộc logic, KHÔNG FK.
 erDiagram
     users {
@@ -29,6 +30,7 @@ erDiagram
         varchar(255) avatar_object "NULL, khoa object avatar trong bucket (0029), khong phai URL"
         boolean receive_temple_announcements "NOT NULL DEFAULT true, cong tac nhan thong bao cua chua, dung chung moi thiet bi (0036)"
         varchar(64) timezone "NOT NULL DEFAULT 'Asia/Ho_Chi_Minh', IANA; mui gio tai khoan cho gio nhac (0041, AC38)"
+        boolean push_notifications_enabled "NOT NULL DEFAULT true, cong tac nhan push cua tai khoan (0042)"
         timestamptz created_at "NOT NULL DEFAULT now()"
         timestamptz updated_at "NOT NULL DEFAULT now()"
     }
@@ -110,7 +112,35 @@ erDiagram
         varchar(64) previous_refresh_token_hash "NULL, phat hien reuse"
     }
 
+    notifications {
+        bigint id PK "BIGSERIAL"
+        bigint user_id FK "NOT NULL, users.id ON DELETE CASCADE"
+        varchar(32) type "NOT NULL, khong CHECK: type moi la thay doi san pham, khong phai migration (0042)"
+        varchar(120) title "NOT NULL, khong rong"
+        varchar(500) body "NOT NULL, khong rong"
+        varchar(32) target_type "NULL, cung cap voi target_id; KHONG FK (target da hinh)"
+        bigint target_id "NULL"
+        date target_date "NULL, chi khi co target"
+        varchar(200) idempotency_key "NOT NULL, UNIQUE (user_id, idempotency_key) - producer retry chi 1 dong"
+        timestamptz read_at "NULL = chua doc; CHECK read_at >= created_at"
+        timestamptz created_at "NOT NULL DEFAULT now()"
+    }
+
+    user_push_tokens {
+        bigint id PK "BIGSERIAL"
+        bigint user_id FK "NOT NULL, users.id ON DELETE CASCADE"
+        varchar(512) token UK "NOT NULL, dia chi FCM, UNIQUE toan cuc (doi tai khoan thi chuyen dong)"
+        varchar(64) session_id FK "NOT NULL, user_sessions.session_id ON DELETE CASCADE"
+        varchar(16) platform "NOT NULL, CHECK (ios, android)"
+        varchar(128) device_name "NULL"
+        timestamptz created_at "NOT NULL DEFAULT now()"
+        timestamptz last_seen_at "NOT NULL DEFAULT now()"
+    }
+
     users ||--o{ user_devices : "user_id, ON DELETE CASCADE"
+    users ||--o{ notifications : "user_id, ON DELETE CASCADE"
+    users ||--o{ user_push_tokens : "user_id, ON DELETE CASCADE"
+    user_sessions ||--o{ user_push_tokens : "session_id, ON DELETE CASCADE"
     users ||--o{ user_sessions : "user_id, ON DELETE CASCADE"
     users ||--o{ memorials : "user_id, ON DELETE CASCADE"
     users ||--o{ lamps : "user_id, ON DELETE CASCADE (tam thoi, retention chua chot)"

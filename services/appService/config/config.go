@@ -82,8 +82,10 @@ type AppConfig struct {
 	Lamp        LampConfig        `yaml:"lamp"`
 	Profile     ProfileConfig     `yaml:"profile"`
 	Genealogy   GenealogyConfig   `yaml:"genealogy"`
-	DharmaTalk  DharmaTalkConfig  `yaml:"dharma_talk"`
-	Sutra       SutraConfig       `yaml:"sutra"`
+	// Notification is the inbox/push policy (docs/specs/features/notification).
+	Notification NotificationConfig `yaml:"notification"`
+	DharmaTalk   DharmaTalkConfig   `yaml:"dharma_talk"`
+	Sutra        SutraConfig        `yaml:"sutra"`
 
 	TempleSuggestion TempleSuggestionConfig `yaml:"temple_suggestion"`
 
@@ -617,6 +619,27 @@ type MemorialConfig struct {
 	PhotoBucket string `yaml:"photo_bucket"`
 	// PhotoPrefix is the key prefix inside the bucket (default "memorials/").
 	PhotoPrefix string `yaml:"photo_prefix"`
+
+	// Reminder is the hourly job's batch/run limits (docs/specs/features/memorial Phase 10).
+	Reminder MemorialReminderConfig `yaml:"reminder"`
+}
+
+// MemorialReminderConfig bounds one run of cmd/memorialreminders: how many
+// unplanned rows one transaction plans, and how many due rows one run handles.
+type MemorialReminderConfig struct {
+	PlanBatch int `yaml:"plan_batch"`
+	MaxPerRun int `yaml:"max_per_run"`
+}
+
+// Validate rejects a zero batch/run limit: both would make the job do nothing.
+func (c MemorialConfig) Validate() error {
+	if c.Reminder.PlanBatch < 1 {
+		return fmt.Errorf("memorial.reminder.plan_batch must be >= 1, got %d", c.Reminder.PlanBatch)
+	}
+	if c.Reminder.MaxPerRun < 1 {
+		return fmt.Errorf("memorial.reminder.max_per_run must be >= 1, got %d", c.Reminder.MaxPerRun)
+	}
+	return nil
 }
 
 // LampConfig holds the thắp đèn / vườn đèn limits (docs/specs/features/lamp).
@@ -1199,4 +1222,82 @@ func getSecret(ctx context.Context, sg SecretGetter, name string) (string, error
 		return "", err
 	}
 	return sv.String(), nil
+}
+
+// NotificationConfig is the inbox and push policy
+// (docs/specs/features/notification/design.md, "Config and lifecycle").
+type NotificationConfig struct {
+	// PageSize is the default page size and MaxPageSize the most a client may
+	// ask for.
+	PageSize    int `yaml:"page_size"`
+	MaxPageSize int `yaml:"max_page_size"`
+	// MaxTokensPerUser caps registered device addresses per account.
+	MaxTokensPerUser int `yaml:"max_tokens_per_user"`
+
+	RateLimit NotificationRateLimitConfig `yaml:"rate_limit"`
+
+	Push NotificationPushConfig `yaml:"push"`
+}
+
+// NotificationRateLimitConfig holds one budget per route group.
+type NotificationRateLimitConfig struct {
+	Read  NotificationRateLimit `yaml:"read"`
+	Write NotificationRateLimit `yaml:"write"`
+	Token NotificationRateLimit `yaml:"token"`
+}
+
+// NotificationRateLimit is one per-account budget.
+type NotificationRateLimit struct {
+	Max    int64    `yaml:"max"`
+	Window Duration `yaml:"window"`
+}
+
+// NotificationPushConfig is the push driver selection. Disabled in dev: the
+// process starts with a no-op sender and no credential is read.
+type NotificationPushConfig struct {
+	Enabled   bool     `yaml:"enabled"`
+	Provider  string   `yaml:"provider"`
+	ProjectID string   `yaml:"project_id"`
+	Timeout   Duration `yaml:"timeout"`
+}
+
+// Validate reports every invalid notification key together, like the other
+// sections. Push keys are required only when push is enabled, so dev can run
+// with push off and no Firebase project.
+func (c NotificationConfig) Validate() error {
+	var problems []string
+	if c.PageSize <= 0 {
+		problems = append(problems, fmt.Sprintf("notification.page_size must be > 0, got %d", c.PageSize))
+	}
+	if c.MaxPageSize < c.PageSize {
+		problems = append(problems, fmt.Sprintf("notification.max_page_size must be >= page_size (%d), got %d", c.PageSize, c.MaxPageSize))
+	}
+	if c.MaxTokensPerUser <= 0 {
+		problems = append(problems, fmt.Sprintf("notification.max_tokens_per_user must be > 0, got %d", c.MaxTokensPerUser))
+	}
+	for name, l := range map[string]NotificationRateLimit{
+		"read": c.RateLimit.Read, "write": c.RateLimit.Write, "token": c.RateLimit.Token,
+	} {
+		if l.Max <= 0 {
+			problems = append(problems, fmt.Sprintf("notification.rate_limit.%s.max must be > 0, got %d", name, l.Max))
+		}
+		if l.Window.Duration() <= 0 {
+			problems = append(problems, fmt.Sprintf("notification.rate_limit.%s.window must be > 0, got %s", name, l.Window.Duration()))
+		}
+	}
+	if c.Push.Enabled {
+		if strings.TrimSpace(c.Push.Provider) == "" {
+			problems = append(problems, "notification.push.provider is required when push is enabled")
+		}
+		if strings.TrimSpace(c.Push.ProjectID) == "" {
+			problems = append(problems, "notification.push.project_id is required when push is enabled")
+		}
+		if c.Push.Timeout.Duration() <= 0 {
+			problems = append(problems, fmt.Sprintf("notification.push.timeout must be > 0, got %s", c.Push.Timeout.Duration()))
+		}
+	}
+	if len(problems) > 0 {
+		return fmt.Errorf("%s", strings.Join(problems, "; "))
+	}
+	return nil
 }

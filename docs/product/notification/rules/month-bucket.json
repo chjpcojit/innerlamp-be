@@ -1,0 +1,126 @@
+{
+  "rule": [
+    "BR-NTF-03"
+  ],
+  "description": "The calendar month a notification belongs to, computed in the account's time zone. A page never mixes two months; the first page starts at the newest month that has a notification.",
+  "product_spec_version": "1.1",
+  "inputs": {
+    "created_at": "the instant the notification was created (RFC 3339 with offset or Z)",
+    "time_zone": "the account's time zone (IANA name, users.timezone)"
+  },
+  "output": {
+    "month": "the calendar month of created_at in time_zone, as YYYY-MM"
+  },
+  "cases": [
+    {
+      "name": "Vietnam, last second of December",
+      "input": {
+        "created_at": "2026-12-31T16:59:59Z",
+        "time_zone": "Asia/Ho_Chi_Minh"
+      },
+      "expected": {
+        "month": "2026-12"
+      },
+      "source": "UTC+7: 2026-12-31 23:59:59 local"
+    },
+    {
+      "name": "Vietnam, first second of January",
+      "input": {
+        "created_at": "2026-12-31T17:00:00Z",
+        "time_zone": "Asia/Ho_Chi_Minh"
+      },
+      "expected": {
+        "month": "2027-01"
+      },
+      "source": "UTC+7: 2027-01-01 00:00:00 local"
+    },
+    {
+      "name": "Vietnam, end of a non-leap February",
+      "input": {
+        "created_at": "2026-02-28T16:59:59Z",
+        "time_zone": "Asia/Ho_Chi_Minh"
+      },
+      "expected": {
+        "month": "2026-02"
+      },
+      "source": "2026 is not a leap year; UTC+7: 2026-02-28 23:59:59 local"
+    },
+    {
+      "name": "Vietnam, start of March after a non-leap February",
+      "input": {
+        "created_at": "2026-02-28T17:00:00Z",
+        "time_zone": "Asia/Ho_Chi_Minh"
+      },
+      "expected": {
+        "month": "2026-03"
+      },
+      "source": "UTC+7: 2026-03-01 00:00:00 local"
+    },
+    {
+      "name": "UTC, last second of December",
+      "input": {
+        "created_at": "2026-12-31T23:59:59Z",
+        "time_zone": "UTC"
+      },
+      "expected": {
+        "month": "2026-12"
+      },
+      "source": "UTC has no offset"
+    },
+    {
+      "name": "UTC, first second of January",
+      "input": {
+        "created_at": "2027-01-01T00:00:00Z",
+        "time_zone": "UTC"
+      },
+      "expected": {
+        "month": "2027-01"
+      },
+      "source": "UTC has no offset"
+    },
+    {
+      "name": "Los Angeles, last second of March in daylight time",
+      "input": {
+        "created_at": "2026-04-01T06:59:59Z",
+        "time_zone": "America/Los_Angeles"
+      },
+      "expected": {
+        "month": "2026-03"
+      },
+      "source": "PDT is UTC-7 on 2026-04-01: 2026-03-31 23:59:59 local"
+    },
+    {
+      "name": "Los Angeles, first second of April in daylight time",
+      "input": {
+        "created_at": "2026-04-01T07:00:00Z",
+        "time_zone": "America/Los_Angeles"
+      },
+      "expected": {
+        "month": "2026-04"
+      },
+      "source": "PDT is UTC-7: 2026-04-01 00:00:00 local"
+    },
+    {
+      "name": "Los Angeles, last second of November in standard time",
+      "input": {
+        "created_at": "2026-12-01T07:59:59Z",
+        "time_zone": "America/Los_Angeles"
+      },
+      "expected": {
+        "month": "2026-11"
+      },
+      "source": "PST is UTC-8 on 2026-12-01: 2026-11-30 23:59:59 local"
+    },
+    {
+      "name": "Los Angeles, first second of December in standard time",
+      "input": {
+        "created_at": "2026-12-01T08:00:00Z",
+        "time_zone": "America/Los_Angeles"
+      },
+      "expected": {
+        "month": "2026-12"
+      },
+      "source": "PST is UTC-8: 2026-12-01 00:00:00 local"
+    }
+  ]
+}

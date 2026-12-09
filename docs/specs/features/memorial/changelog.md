@@ -4,6 +4,26 @@ Tracks version history for `requirements.md`, `design.md`, `flow.md`, and `tasks
 All four files share one changelog since they change together as one spec unit. Newest version
 first.
 
+## v4.6 (2026-12-09)
+
+Phase 10 (job gửi nhắc) đã implement; không đổi AC hay hành vi đã chốt.
+
+- `design.md`: status Phase 10 job J-1..J-8 đã implement 2026-12-09 (`cmd/memorialreminders`, `PostgresMemorialReminderStore`, `MemorialReminderJob`); còn mở phần xoá lời nhắc khi xoá mục (AC22), OKF và QA thiết bị.
+- `tasks.md`: tick Phase 10 trừ dòng xoá-theo-mục, OKF và device QA.
+- `docs/development/memorial-reminders-job.md`: hand-off hạ tầng Cloud Scheduler/Cloud Run Job, IAM và cấu hình (chưa deploy).
+- Code đi kèm (repo code, không phải spec): notification v1.1 adapter, job binary, unit + repository + integration tests; log thống kê `claimed/sent/skipped_late/already_sent/failed/overdue_1h`, không log tên/ghi chú.
+
+## v4.5 (2026-12-09)
+
+Feature notification đã có spec v1.0; Phase 10 vẫn chưa code. Không đổi AC hay hành vi memorial.
+
+- `requirements.md`: status Phase 10 chuyển từ "chặn bởi feature notification" sang "chờ code notification"; US-MEM-07 heading đổi "chặn notification" → "chờ code notification"; Pending thay marker `⚠️ Not confirmed` bằng ghi chú spec notification v1.0 đã có (bảng `notifications`, UNIQUE `(user_id, idempotency_key)`, `InsertTx`/`DeleteByTargetTx`, `Dispatch`, `pkg/push`).
+- `design.md`: status/bảng component/Phụ thuộc feature notification/Step J-5/J-7/Known gaps trỏ spec notification v1.0; dữ liệu lời nhắc đổi sang `target_type`/`target_id`/`target_date`, hàm xoá là `DeleteByTargetTx`; không đổi AC.
+- `tasks.md`: status Phase 10 "chờ code notification"; Phase 10 intro trỏ spec v1.0; Deferred ghi spec đã có, chờ code.
+- `flow.md`: chỉ đổi version/status; sơ đồ không đổi.
+- Reason: 3 quyết định product của notification (Q-1…Q-3) đã chốt 2026-12-09; spec notification v1.0 đã có, Phase 10 vẫn chưa implement.
+- Follow-ups outside this folder: code Phase 10 (`cmd/memorialreminders`, `PostgresMemorialReminderStore`), hạ tầng Cloud Scheduler/Cloud Run Job, `docs/specs/features/notification/` code.
+
 ## v4.4 (2026-12-08)
 
 Phase 7–9 đã implement và spec được đồng bộ theo code; Phase 10 vẫn mở.

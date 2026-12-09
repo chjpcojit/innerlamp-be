@@ -1,9 +1,9 @@
 openapi: 3.1.0
 info:
   title: InnerLamp API
-  version: 4.0.0
+  version: 4.2.0
   description: |
-    API của hai service: **appService** (client: đăng ký/đăng nhập bằng email, quên mật khẩu, hồ sơ cá nhân và ảnh đại diện, attestation thiết bị, danh mục chùa, Phật/Bồ tát và bài viết Phật pháp)
+    API của hai service: **appService** (client: đăng ký/đăng nhập bằng email, quên mật khẩu, hồ sơ cá nhân và ảnh đại diện, hộp thông báo và push, attestation thiết bị, danh mục chùa, Phật/Bồ tát và bài viết Phật pháp)
     và **backofficeService** (admin: `/v1/admin/*`). Chọn server tương ứng ở ô Servers.
     Token của hai service không dùng chéo được (khác secret và audience).
 
@@ -73,6 +73,26 @@ tags:
       Chủ sở hữu luôn là `user_id` trong token, không có endpoint nào nhận user id từ client.
       `photo_url` là URL ký 15 phút khi mục có ảnh, `null` khi chưa có.
       Nhắc giỗ do server lập kế hoạch và gửi (ADR-0002); API **không** trả thời điểm nhắc hay kỳ giỗ kế tiếp.
+  - name: Notifications
+    description: |
+      Hộp thông báo (inbox) và push của người dùng đã đăng nhập. Mọi endpoint cần `Authorization: Bearer <access_token>`;
+      chủ sở hữu luôn là `user_id` trong token, không endpoint nào nhận user id từ path, query hay body. Một tài khoản có
+      một hộp chung cho mọi thiết bị và mọi loại thông báo (v1 chỉ có `memorial_reminder`).
+
+      **Danh sách theo tháng.** `GET /v1/notifications` trả một tháng lịch trong `users.timezone` mỗi trang, mới nhất
+      trước, keyset `(created_at, id)` không dùng offset. `cursor` là chuỗi mờ do server phát; client gửi lại nguyên văn.
+      Mở danh sách **không** đánh dấu đã đọc; chỉ đọc một thông báo hoặc "Đọc tất cả" mới đổi `read_at`. Đã đọc **không**
+      xoá thông báo; v1 giữ vô hạn cho tới khi đích hoặc tài khoản bị xoá (Q-2, 2026-12-09).
+
+      **Push.** Chỉ iOS/Android đăng ký địa chỉ push (`PUT /v1/users/me/push-tokens`); website chỉ đọc danh sách và đổi
+      trạng thái đọc, không đăng ký. Một công tắc tài khoản (`push_enabled`) tắt push trên mọi thiết bị nhưng **không**
+      ẩn thông báo hay đổi số chưa đọc. Địa chỉ push gắn với phiên đăng ký; phiên bị thu hồi thì ngừng đẩy. Địa chỉ push
+      không bao giờ nằm trong URL, query, log hay lỗi.
+
+      **Giới hạn và cache.** Ba ngân sách riêng theo tài khoản: đọc `notification.rate_limit.read` (dev 120/phút), ghi
+      trạng thái `notification.rate_limit.write` (dev 60/phút), đăng ký/gỡ token `notification.rate_limit.token`
+      (dev 10/phút). Vượt trả `429 RATE_LIMITED` kèm `details.retry_after_seconds` và header `Retry-After`, handler
+      không chạy. Mọi response, **kể cả lỗi**, có `Cache-Control: no-store` (kèm `Pragma: no-cache`).
   - name: Lamps
     description: |
       Thắp đèn và vườn đèn. Cả hai endpoint cần `Authorization: Bearer <access_token>`: khách chưa đăng nhập không thắp và không xem được.
@@ -5972,6 +5992,470 @@ paths:
                 error: { code: INVITATION_NOT_PENDING, message: invitation is no longer pending, type: business }
         '500': { $ref: '#/components/responses/ServerError' }
 
+  /v1/notifications:
+    get:
+      tags: [Notifications]
+      operationId: notificationsList
+      summary: Danh sách thông báo của tôi, theo tháng
+      description: |
+        Trả thông báo của **chính** người dùng trong token, mới nhất trước (`created_at` giảm dần, rồi `id` giảm dần).
+        Một trang chỉ chứa thông báo của **một tháng lịch** trong `users.timezone`; không trộn hai tháng.
+
+        - Không gửi `cursor`: trang đầu là **tháng mới nhất có ít nhất một thông báo**. Hộp rỗng trả
+          `items: []`, `month: null`, `has_more: false`, `next_cursor: null`.
+        - `next_cursor` đi tiếp **trong cùng tháng** khi tháng còn dòng; khi đã hết tháng và còn tháng cũ hơn, nó mở
+          **tháng cũ hơn gần nhất có thông báo**; `month` của trang sau là tháng đó.
+        - `has_more` cho biết còn ít nhất một thông báo sau trang này (cùng tháng hoặc tháng cũ hơn). `false` thì
+          `next_cursor` là `null`; `true` thì `next_cursor` luôn có giá trị.
+        - `limit`: bỏ trống dùng `notification.page_size` (dev 50); lớn hơn `notification.max_page_size` (dev 100) bị
+          **chặn** về mức tối đa, không báo lỗi; không phải số nguyên dương (kể cả `0`, số âm, `1.5`, chữ) trả
+          `400 INVALID_LIMIT` với `details.field = "limit"`.
+        - `cursor`: chuỗi **mờ**, tối đa 512 ký tự; client gửi lại nguyên văn `next_cursor`, không tự tạo hay sửa.
+          `cursor` rỗng coi như không gửi. Cursor hỏng, quá dài, hoặc tháng của nó không khớp mốc thời gian trong
+          `users.timezone` (kể cả sau khi tài khoản đổi múi giờ) trả `400 INVALID_CURSOR` với
+          `details.field = "cursor"`; client bắt đầu lại từ trang đầu.
+        - Mở danh sách **không** đánh dấu đã đọc. Thông báo đã đọc vẫn nằm trong danh sách (Q-1, Q-2 — 2026-12-09).
+
+        Mọi response (kể cả lỗi) có `Cache-Control: no-store`. Ngân sách đọc: `notification.rate_limit.read`
+        (dev 120 request/phút/tài khoản), bộ đếm riêng không chung với Profile.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          description: |
+            Số thông báo tối đa của trang. Bỏ trống dùng `notification.page_size` (dev 50). Lớn hơn
+            `notification.max_page_size` (dev 100) bị chặn về mức tối đa, **không** trả lỗi.
+          schema: { type: integer, minimum: 1, default: 50, example: 50 }
+        - name: cursor
+          in: query
+          required: false
+          description: |
+            Giá trị `next_cursor` của trang trước, gửi lại **nguyên văn**. Tối đa 512 ký tự. Chuỗi rỗng coi như không gửi;
+            giá trị không hợp lệ trả `400 INVALID_CURSOR`.
+          schema: { type: string, maxLength: 512 }
+      responses:
+        '200':
+          description: |
+            Một trang thông báo của một tháng. `data.month` là tháng của trang; hộp rỗng có `data.items: []` và
+            `data.month: null` (không phải `data: null`).
+          headers:
+            Cache-Control: { $ref: '#/components/headers/CacheControlNoStore' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NotificationPageEnvelope' }
+              examples:
+                page:
+                  summary: Trang đầu của tháng mới nhất, còn thông báo cũ hơn
+                  value:
+                    success: true
+                    data:
+                      items:
+                        - id: 128
+                          type: memorial_reminder
+                          title: Sổ giỗ
+                          body: Còn 3 ngày nữa là ngày giỗ của người thân.
+                          target: { type: memorial, id: 7 }
+                          target_date: '2026-12-12'
+                          read_at: null
+                          created_at: '2026-12-09T04:00:00Z'
+                        - id: 127
+                          type: memorial_reminder
+                          title: Sổ giỗ
+                          body: Hôm nay là ngày giỗ của người thân.
+                          target: { type: memorial, id: 9 }
+                          target_date: '2026-12-09'
+                          read_at: '2026-12-09T03:10:00Z'
+                          created_at: '2026-12-08T23:00:00Z'
+                      month: '2026-12'
+                      has_more: true
+                      next_cursor: eyJ2IjoxLCJtb250aCI6IjIwMjYtMTIiLCJjcmVhdGVkX2F0IjoiMjAyNi0xMi0wOFQyMzowMDowMFoiLCJpZCI6MTI3fQ
+                empty:
+                  summary: Hộp rỗng
+                  value:
+                    success: true
+                    data: { items: [], month: null, has_more: false, next_cursor: null }
+        '400':
+          description: |
+            `INVALID_LIMIT` (`details.field = "limit"`): `limit` có mặt nhưng không phải số nguyên dương, kể cả `0`,
+            số âm, `1.5`, chữ hoặc chuỗi rỗng.
+            `INVALID_CURSOR` (`details.field = "cursor"`): `cursor` dài hơn 512 ký tự, không giải mã được, sai cấu trúc,
+            hoặc tháng của nó không khớp mốc thời gian trong `users.timezone`. Không dòng nào được trả.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+              examples:
+                invalidLimit:
+                  summary: INVALID_LIMIT
+                  value:
+                    success: false
+                    error: { code: INVALID_LIMIT, message: limit must be a positive integer, type: validation }
+                    details: { field: limit }
+                invalidCursor:
+                  summary: INVALID_CURSOR
+                  value:
+                    success: false
+                    error: { code: INVALID_CURSOR, message: cursor is invalid, type: validation }
+                    details: { field: cursor }
+        '401':
+          description: '`UNAUTHORIZED`: thiếu token, token sai hoặc hết hạn, hoặc gửi refresh token thay cho access token.'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+              example:
+                success: false
+                error: { code: UNAUTHORIZED, message: unauthorized, type: business }
+        '429': { $ref: '#/components/responses/NotificationReadRateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+
+  /v1/notifications/unread-count:
+    get:
+      tags: [Notifications]
+      operationId: notificationsUnreadCount
+      summary: Số thông báo chưa đọc
+      description: |
+        Đếm **mọi** thông báo của người dùng trong token có `read_at IS NULL`, trên mọi tháng và mọi loại.
+        Không có thông báo chưa đọc trả `unread_count: 0` (không bao giờ `null`). Đọc không làm thay đổi trạng thái.
+        Mọi response có `Cache-Control: no-store`; ngân sách đọc (dev 120/phút/tài khoản).
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Số chưa đọc.
+          headers:
+            Cache-Control: { $ref: '#/components/headers/CacheControlNoStore' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UnreadCountEnvelope' }
+              example:
+                success: true
+                data: { unread_count: 3 }
+        '401':
+          description: '`UNAUTHORIZED`: thiếu token, token sai hoặc hết hạn, hoặc gửi refresh token thay cho access token.'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+              example:
+                success: false
+                error: { code: UNAUTHORIZED, message: unauthorized, type: business }
+        '429': { $ref: '#/components/responses/NotificationReadRateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+
+  /v1/notifications/{id}/read:
+    post:
+      tags: [Notifications]
+      operationId: notificationsMarkRead
+      summary: Đánh dấu một thông báo là đã đọc
+      description: |
+        Đặt `read_at` của **một** thông báo thuộc người dùng trong token thành giờ server (UTC). Không có body.
+
+        - Chưa đọc: cập nhật và trả `read_at` mới.
+        - Đã đọc: **idempotent**, trả `200` với `read_at` đã lưu, không đổi gì.
+        - `id` không phải số nguyên dương, không tồn tại, **hoặc thuộc người khác**: cùng một `404 NOTIFICATION_NOT_FOUND`
+          để không lộ id nào tồn tại; không dòng nào bị đổi.
+        - Đọc không xoá thông báo; thông báo vẫn nằm trong danh sách và không còn bị đếm chưa đọc.
+
+        Mọi response có `Cache-Control: no-store`; ngân sách ghi trạng thái (dev 60/phút/tài khoản).
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/NotificationId'
+      responses:
+        '200':
+          description: Đã đọc (hoặc đã đọc từ trước). `data` là **MarkReadResponse**.
+          headers:
+            Cache-Control: { $ref: '#/components/headers/CacheControlNoStore' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MarkReadEnvelope' }
+              example:
+                success: true
+                data: { id: 128, read_at: '2026-12-09T04:05:00Z' }
+        '401':
+          description: '`UNAUTHORIZED`: thiếu token, token sai hoặc hết hạn, hoặc gửi refresh token thay cho access token.'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+              example:
+                success: false
+                error: { code: UNAUTHORIZED, message: unauthorized, type: business }
+        '404':
+          description: |
+            `NOTIFICATION_NOT_FOUND`: `id` không tồn tại, không phải số nguyên dương, **hoặc thuộc người khác**. Ba trường
+            hợp trả đúng cùng một phản hồi và không đổi dòng nào.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+              example:
+                success: false
+                error: { code: NOTIFICATION_NOT_FOUND, message: notification not found, type: business }
+        '429': { $ref: '#/components/responses/NotificationWriteRateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+
+  /v1/notifications/read-all:
+    post:
+      tags: [Notifications]
+      operationId: notificationsMarkAllRead
+      summary: Đánh dấu tất cả thông báo là đã đọc
+      description: |
+        Đặt `read_at` cho **mọi** thông báo chưa đọc của người dùng trong token, gồm cả tháng client chưa tải (Q-3,
+        2026-12-09); không có body. Trả `updated` là số dòng đã đổi; không có gì chưa đọc trả `updated: 0` (vẫn `200`).
+        Thông báo đã đọc không bị xoá hay ẩn. Mọi response có `Cache-Control: no-store`; ngân sách ghi trạng thái
+        (dev 60/phút/tài khoản).
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Đã đánh dấu. `data` là **ReadAllResponse**.
+          headers:
+            Cache-Control: { $ref: '#/components/headers/CacheControlNoStore' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ReadAllEnvelope' }
+              example:
+                success: true
+                data: { updated: 4 }
+        '401':
+          description: '`UNAUTHORIZED`: thiếu token, token sai hoặc hết hạn, hoặc gửi refresh token thay cho access token.'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+              example:
+                success: false
+                error: { code: UNAUTHORIZED, message: unauthorized, type: business }
+        '429': { $ref: '#/components/responses/NotificationWriteRateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+
+  /v1/users/me/notification-settings:
+    get:
+      tags: [Notifications]
+      operationId: notificationSettingsGet
+      summary: Công tắc push của tài khoản
+      description: |
+        Trả `push_enabled` đọc từ `users.push_notifications_enabled`. Tài khoản chưa từng đổi có `true`. Công tắc là của
+        **tài khoản**, dùng chung mọi thiết bị; nó không ẩn danh sách, không đổi số chưa đọc và không đọc quyền push của
+        hệ điều hành. Mọi response có `Cache-Control: no-store`; ngân sách đọc (dev 120/phút/tài khoản).
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Công tắc hiện tại. `data` là **NotificationSettings**.
+          headers:
+            Cache-Control: { $ref: '#/components/headers/CacheControlNoStore' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NotificationSettingsEnvelope' }
+              example:
+                success: true
+                data: { push_enabled: true }
+        '401':
+          description: '`UNAUTHORIZED`: thiếu token, token sai hoặc hết hạn, hoặc gửi refresh token thay cho access token.'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+              example:
+                success: false
+                error: { code: UNAUTHORIZED, message: unauthorized, type: business }
+        '429': { $ref: '#/components/responses/NotificationReadRateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+    patch:
+      tags: [Notifications]
+      operationId: notificationSettingsUpdate
+      summary: Bật hoặc tắt push của tài khoản
+      description: |
+        Ghi `push_enabled` cho tài khoản trong token và trả giá trị đã lưu. Gửi lại cùng giá trị vẫn `200`, không đổi gì
+        (idempotent). Body **chỉ** có `push_enabled`:
+
+        - `{}`, thiếu `push_enabled`, field lạ, hoặc `push_enabled` không phải boolean → `400 VALIDATION_ERROR` với
+          `details.field = "push_enabled"`; không đổi giá trị đã lưu.
+        - `false`: từ lần dispatch kế tiếp không gửi push tới bất kỳ token nào của tài khoản; hộp thông báo, danh sách,
+          số chưa đọc và trạng thái đọc **không** đổi.
+        - `true` lại: push tiếp tục tới các token còn gắn với phiên hoạt động, không cần đăng ký lại.
+
+        Mọi response có `Cache-Control: no-store`; ngân sách ghi trạng thái (dev 60/phút/tài khoản).
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/NotificationSettings' }
+            example: { push_enabled: false }
+      responses:
+        '200':
+          description: Đã lưu. `data` là **NotificationSettings** sau khi ghi.
+          headers:
+            Cache-Control: { $ref: '#/components/headers/CacheControlNoStore' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NotificationSettingsEnvelope' }
+              example:
+                success: true
+                data: { push_enabled: false }
+        '400':
+          description: |
+            `VALIDATION_ERROR` với `details.field = "push_enabled"`: body `{}`, thiếu `push_enabled`, field lạ, giá trị
+            không phải boolean, sai JSON hoặc sai Content-Type. Không giá trị nào được ghi.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+              example:
+                success: false
+                error: { code: VALIDATION_ERROR, message: 'push_enabled: must be a boolean', type: validation }
+                details: { field: push_enabled }
+        '401':
+          description: '`UNAUTHORIZED`: thiếu token, token sai hoặc hết hạn, hoặc gửi refresh token thay cho access token.'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+              example:
+                success: false
+                error: { code: UNAUTHORIZED, message: unauthorized, type: business }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+        '429': { $ref: '#/components/responses/NotificationWriteRateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+
+  /v1/users/me/push-tokens:
+    put:
+      tags: [Notifications]
+      operationId: pushTokensRegister
+      summary: Đăng ký hoặc làm mới địa chỉ push của thiết bị
+      description: |
+        Ghi một dòng `user_push_tokens` theo `token` (một app install), gắn với `user_id` và `sid` của access token.
+        Gửi lại cùng token không tạo thêm dòng và không lỗi (upsert). Token đã thuộc tài khoản khác (máy dùng chung đổi
+        tài khoản) thì dòng được **chuyển** sang người gọi và phiên của người gọi; tài khoản cũ không còn nhận push qua token đó.
+
+        Giới hạn `notification.max_tokens_per_user` (dev 10): khi vượt, dòng có `last_seen_at` cũ nhất của tài khoản bị
+        xoá trong cùng transaction, khoá theo dòng `users` để hai lần đăng ký đồng thời không vượt trần.
+
+        Chỉ iOS/Android; website không gọi route này. `device_name` chỉ để vận hành, không bắt buộc. Địa chỉ push không
+        bao giờ nằm trong URL, query, log hay lỗi. Mọi response có `Cache-Control: no-store`; ngân sách token
+        (dev 10/phút/tài khoản).
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PushTokenRequest' }
+            example:
+              token: fcm_1a2b3c4d5e6f_ExampleTokenValue
+              platform: ios
+              device_name: iPhone của Đức
+      responses:
+        '200':
+          description: Đã đăng ký. `data` là **PushTokenResponse**.
+          headers:
+            Cache-Control: { $ref: '#/components/headers/CacheControlNoStore' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PushTokenEnvelope' }
+              example:
+                success: true
+                data: { registered: true }
+        '400':
+          description: |
+            `VALIDATION_ERROR` với `details.field` là field sai: `token` (rỗng, toàn khoảng trắng, hoặc dài hơn 512 ký tự),
+            `platform` (không phải `ios`/`android`), `device_name` (dài hơn 128 ký tự); hoặc body thiếu field, có field lạ,
+            sai JSON, sai Content-Type. Không dòng nào được ghi.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+              examples:
+                invalidPlatform:
+                  summary: platform sai
+                  value:
+                    success: false
+                    error: { code: VALIDATION_ERROR, message: 'platform: must be one of ios, android', type: validation }
+                    details: { field: platform }
+                tokenTooLong:
+                  summary: token quá dài
+                  value:
+                    success: false
+                    error: { code: VALIDATION_ERROR, message: 'token: must be at most 512 characters', type: validation }
+                    details: { field: token }
+        '409':
+          description: |
+            `PUSH_TOKEN_CONFLICT`: token đang thuộc một tài khoản khác **có session còn hoạt động** (chưa revoke, chưa hết hạn).
+            Không đổi chủ sở hữu; tài khoản cũ vẫn nhận push. Chỉ sau khi session cũ bị revoke/hết hạn thì đăng ký lại mới
+            chuyển row (AC28/AC28b). `details.field = "token"`.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+              example:
+                success: false
+                error: { code: PUSH_TOKEN_CONFLICT, message: 'push token belongs to another active account', type: business }
+                details: { field: token }
+        '401':
+          description: |
+            `UNAUTHORIZED`: thiếu token, token sai hoặc hết hạn, gửi refresh token thay cho access token, hoặc access token
+            không có claim `sid` (không xác định được phiên để gắn địa chỉ push).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+              example:
+                success: false
+                error: { code: UNAUTHORIZED, message: unauthorized, type: business }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+        '429': { $ref: '#/components/responses/NotificationTokenRateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+    delete:
+      tags: [Notifications]
+      operationId: pushTokensDelete
+      summary: Gỡ địa chỉ push của thiết bị
+      description: |
+        Xoá **một** dòng của chính người gọi theo `token`. Token nằm trong **body**, không bao giờ ở path, query, URL hay log.
+        Token không tồn tại hoặc thuộc tài khoản khác: `200` với `deleted: false`, không xoá gì (idempotent, không lộ token
+        của người khác). Client gọi trước khi đăng xuất; nếu lỡ mất, dispatch vẫn ngừng đẩy tới token khi phiên bị thu hồi
+        (đăng xuất không cần thêm field). Mọi response có `Cache-Control: no-store`; ngân sách token (dev 10/phút/tài khoản).
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PushTokenDeleteRequest' }
+            example:
+              token: fcm_1a2b3c4d5e6f_ExampleTokenValue
+      responses:
+        '200':
+          description: Kết quả gỡ. `data` là **PushTokenDeleteResponse**.
+          headers:
+            Cache-Control: { $ref: '#/components/headers/CacheControlNoStore' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PushTokenDeleteEnvelope' }
+              examples:
+                deleted:
+                  summary: Có dòng của người gọi
+                  value: { success: true, data: { deleted: true } }
+                notFound:
+                  summary: Token lạ hoặc của người khác
+                  value: { success: true, data: { deleted: false } }
+        '400':
+          description: |
+            `VALIDATION_ERROR` với `details.field = "token"`: thiếu `token`, rỗng/toàn khoảng trắng, dài hơn 512 ký tự, field
+            lạ, sai JSON hoặc sai Content-Type. Không dòng nào bị xoá.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+              example:
+                success: false
+                error: { code: VALIDATION_ERROR, message: 'token: is required', type: validation }
+                details: { field: token }
+        '401':
+          description: '`UNAUTHORIZED`: thiếu token, token sai hoặc hết hạn, hoặc gửi refresh token thay cho access token.'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+              example:
+                success: false
+                error: { code: UNAUTHORIZED, message: unauthorized, type: business }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+        '429': { $ref: '#/components/responses/NotificationTokenRateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+
 components:
   securitySchemes:
     webApiKey:
@@ -5997,7 +6481,7 @@ components:
 
   headers:
     CacheControlNoStore:
-      description: 'Luôn là `no-store` (kèm `Pragma: no-cache`). Response có token hoặc dữ liệu xác thực, không được cache ở trình duyệt, proxy hay CDN.'
+      description: 'Luôn là `no-store` (kèm `Pragma: no-cache`). Response có token, dữ liệu xác thực hoặc dữ liệu cá nhân, không được cache ở trình duyệt, proxy hay CDN.'
       schema: { type: string, const: no-store }
 
   parameters:
@@ -6049,6 +6533,14 @@ components:
       required: false
       description: Số trang, bắt đầu từ 1. Giá trị không phải số nguyên dương trả `INVALID_PAGE`.
       schema: { type: integer, minimum: 1, default: 1 }
+    NotificationId:
+      name: id
+      in: path
+      required: true
+      description: |
+        ID thông báo (số nguyên dương). Không phải số nguyên dương, không tồn tại, **hoặc thuộc người khác** đều trả cùng
+        `NOTIFICATION_NOT_FOUND`.
+      schema: { type: integer, format: int64, minimum: 1, example: 128 }
 
   responses:
     InvalidApiKey:
@@ -6185,6 +6677,53 @@ components:
             success: false
             error: { code: RATE_LIMITED, message: too many requests, type: business }
             details: { retry_after_seconds: 23 }
+    NotificationReadRateLimited:
+      description: |
+        `RATE_LIMITED`: tài khoản vượt `notification.rate_limit.read` (dev 120 request/phút; bộ đếm riêng, **không** chung với
+        nhóm Profile). `details.retry_after_seconds` và header `Retry-After` là số giây cần chờ; handler không chạy.
+      headers:
+        Retry-After:
+          description: Số giây cần chờ trước khi gọi lại.
+          schema: { type: integer }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+          example:
+            success: false
+            error: { code: RATE_LIMITED, message: too many requests, type: business }
+            details: { retry_after_seconds: 18 }
+    NotificationWriteRateLimited:
+      description: |
+        `RATE_LIMITED`: tài khoản vượt `notification.rate_limit.write` (dev 60 request/phút) khi đổi trạng thái đọc hoặc công
+        tắc push; không dòng nào bị đổi. `details.retry_after_seconds` và header `Retry-After` là số giây cần chờ; handler
+        không chạy.
+      headers:
+        Retry-After:
+          description: Số giây cần chờ trước khi gọi lại.
+          schema: { type: integer }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+          example:
+            success: false
+            error: { code: RATE_LIMITED, message: too many requests, type: business }
+            details: { retry_after_seconds: 12 }
+    NotificationTokenRateLimited:
+      description: |
+        `RATE_LIMITED`: tài khoản vượt `notification.rate_limit.token` (dev 10 request/phút) khi đăng ký hoặc gỡ địa chỉ push;
+        không dòng nào bị ghi hoặc xoá. `details.retry_after_seconds` và header `Retry-After` là số giây cần chờ; handler
+        không chạy.
+      headers:
+        Retry-After:
+          description: Số giây cần chờ trước khi gọi lại.
+          schema: { type: integer }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+          example:
+            success: false
+            error: { code: RATE_LIMITED, message: too many requests, type: business }
+            details: { retry_after_seconds: 45 }
     ServerError:
       description: Lỗi nội bộ (`INTERNAL_ERROR`). `message` không lộ nguyên nhân.
       content:
@@ -8266,3 +8805,140 @@ components:
       additionalProperties: false
       properties:
         upload_id: { type: string, format: uuid }
+    NotificationTarget:
+      type: object
+      description: |
+        Đích mà thông báo mở tới. v1 chỉ có mục sổ giỗ (`memorial`); client dùng `type` + `id` để mở màn tương ứng, và
+        không dựng URL từ đây. Không trả `user_id` hay bất kỳ thông tin của tài khoản khác.
+      required: [type, id]
+      properties:
+        type: { type: string, maxLength: 32, example: memorial, description: 'Loại đích. v1: `memorial`.' }
+        id: { type: integer, format: int64, minimum: 1, example: 7 }
+    Notification:
+      type: object
+      description: |
+        Một thông báo trong hộp của người dùng. `target` gói `{type, id}` theo AC7; contract **không** trả `target_type` /
+        `target_id` phẳng, `user_id`, `idempotency_key` hay địa chỉ push. `type` là chuỗi mở: v1 chỉ có
+        `memorial_reminder`, loại mới dùng chung shape này (BR-NTF-09).
+      required: [id, type, title, body, target, target_date, read_at, created_at]
+      properties:
+        id: { type: integer, format: int64, minimum: 1, example: 128 }
+        type: { type: string, maxLength: 32, example: memorial_reminder, description: 'Loại thông báo. v1: `memorial_reminder`.' }
+        title: { type: string, maxLength: 120, description: 'Tiêu đề đã lưu, dùng cho danh sách và push. Không chứa tên người đã mất.', example: Sổ giỗ }
+        body: { type: string, maxLength: 500, description: 'Nội dung đã lưu, chọn theo quan hệ và số ngày còn lại; không chứa tên, ghi chú hay ảnh của người đã mất.', example: Còn 3 ngày nữa là ngày giỗ của người thân. }
+        target: { oneOf: [{ $ref: '#/components/schemas/NotificationTarget' }, { type: 'null' }], description: '`null` khi thông báo không mở tới đối tượng nào; v1 luôn có đích `memorial`.' }
+        target_date: { type: [string, 'null'], format: date, description: 'Ngày mà thông báo nói tới (`YYYY-MM-DD`), với nhắc giỗ là ngày giỗ. `null` khi không có đích.', example: '2026-12-12' }
+        read_at: { type: [string, 'null'], format: date-time, description: 'Thời điểm đọc, RFC 3339 UTC; `null` = chưa đọc. Chỉ đổi khi người dùng đọc một thông báo hoặc "Đọc tất cả".', example: null }
+        created_at: { type: string, format: date-time, description: 'Thời điểm tạo, RFC 3339 UTC. Dùng để sắp trang và chia tháng.', example: '2026-12-09T04:00:00Z' }
+    NotificationPage:
+      type: object
+      description: |
+        Một trang của hộp thông báo, chỉ thuộc **một** tháng lịch trong `users.timezone`. `items` luôn là mảng (không bao
+        giờ `null`); hộp rỗng có `items: []`, `month: null`, `has_more: false`, `next_cursor: null`.
+      required: [items, month, has_more, next_cursor]
+      properties:
+        items:
+          type: array
+          description: Thông báo của trang, mới nhất trước. `[]` khi không có.
+          items: { $ref: '#/components/schemas/Notification' }
+        month: { type: [string, 'null'], pattern: '^[0-9]{4}-(0[1-9]|1[0-2])$', description: 'Tháng của trang, `YYYY-MM`, tính trong `users.timezone`; `null` khi hộp rỗng.', example: '2026-12' }
+        has_more: { type: boolean, description: 'Còn ít nhất một thông báo sau trang này (cùng tháng hoặc tháng cũ hơn). `false` ⇒ `next_cursor: null`.' }
+        next_cursor: { type: [string, 'null'], maxLength: 512, description: 'Con trỏ mờ cho trang kế tiếp; gửi lại nguyên văn ở query `cursor`. `null` khi `has_more: false`.' }
+    NotificationPageEnvelope:
+      type: object
+      required: [success, data]
+      properties:
+        success: { type: boolean, const: true }
+        data: { $ref: '#/components/schemas/NotificationPage' }
+    UnreadCount:
+      type: object
+      description: Số thông báo chưa đọc của tài khoản, mọi tháng và mọi loại.
+      required: [unread_count]
+      properties:
+        unread_count: { type: integer, minimum: 0, description: 'Số dòng có `read_at IS NULL`; `0` khi không có, không bao giờ `null`.', example: 3 }
+    UnreadCountEnvelope:
+      type: object
+      required: [success, data]
+      properties:
+        success: { type: boolean, const: true }
+        data: { $ref: '#/components/schemas/UnreadCount' }
+    MarkReadResponse:
+      type: object
+      description: Kết quả đánh dấu một thông báo là đã đọc. Gọi lại trên thông báo đã đọc trả đúng `read_at` đã lưu.
+      required: [id, read_at]
+      properties:
+        id: { type: integer, format: int64, minimum: 1, example: 128 }
+        read_at: { type: string, format: date-time, description: 'Thời điểm đọc, RFC 3339 UTC: giờ server cho lần đọc đầu, giá trị đã lưu cho các lần sau.', example: '2026-12-09T04:05:00Z' }
+    MarkReadEnvelope:
+      type: object
+      required: [success, data]
+      properties:
+        success: { type: boolean, const: true }
+        data: { $ref: '#/components/schemas/MarkReadResponse' }
+    ReadAllResponse:
+      type: object
+      description: Kết quả "Đọc tất cả".
+      required: [updated]
+      properties:
+        updated: { type: integer, minimum: 0, description: 'Số thông báo đã đổi từ chưa đọc sang đã đọc; `0` khi không có gì chưa đọc.', example: 4 }
+    ReadAllEnvelope:
+      type: object
+      required: [success, data]
+      properties:
+        success: { type: boolean, const: true }
+        data: { $ref: '#/components/schemas/ReadAllResponse' }
+    NotificationSettings:
+      type: object
+      description: |
+        Công tắc push của **tài khoản**, dùng chung mọi thiết bị. Body của `PATCH` chỉ nhận đúng field này; `GET` trả giá
+        trị đã lưu, mặc định `true`.
+      additionalProperties: false
+      required: [push_enabled]
+      properties:
+        push_enabled: { type: boolean, description: '`false` = không gửi push tới bất kỳ thiết bị nào của tài khoản; hộp thông báo, danh sách và số chưa đọc không đổi.', example: true }
+    NotificationSettingsEnvelope:
+      type: object
+      required: [success, data]
+      properties:
+        success: { type: boolean, const: true }
+        data: { $ref: '#/components/schemas/NotificationSettings' }
+    PushTokenRequest:
+      type: object
+      description: Body của `PUT /v1/users/me/push-tokens`. Chỉ iOS/Android; một token là một app install.
+      additionalProperties: false
+      required: [token, platform]
+      properties:
+        token: { type: string, minLength: 1, maxLength: 512, description: 'Địa chỉ push do FCM cấp cho app install. Không rỗng/toàn khoảng trắng, không quá 512 ký tự. Không bao giờ xuất hiện trong URL hay log.', example: fcm_1a2b3c4d5e6f_ExampleTokenValue }
+        platform: { type: string, enum: [ios, android], description: 'Nền tảng của app install. Website không đăng ký push.', example: ios }
+        device_name: { type: [string, 'null'], maxLength: 128, description: 'Tên thiết bị để vận hành; không bắt buộc hoặc `null` = không có, không quá 128 ký tự.', example: iPhone của Đức }
+    PushTokenResponse:
+      type: object
+      description: Kết quả đăng ký địa chỉ push.
+      required: [registered]
+      properties:
+        registered: { type: boolean, const: true, description: 'Luôn `true` khi `200`; gửi lại cùng token vẫn `true` và không tạo thêm dòng.' }
+    PushTokenEnvelope:
+      type: object
+      required: [success, data]
+      properties:
+        success: { type: boolean, const: true }
+        data: { $ref: '#/components/schemas/PushTokenResponse' }
+    PushTokenDeleteRequest:
+      type: object
+      description: Body của `DELETE /v1/users/me/push-tokens`. Token nằm trong body để không lọt vào URL, query hay log.
+      additionalProperties: false
+      required: [token]
+      properties:
+        token: { type: string, minLength: 1, maxLength: 512, description: 'Địa chỉ push cần gỡ. Không rỗng/toàn khoảng trắng, không quá 512 ký tự.' }
+    PushTokenDeleteResponse:
+      type: object
+      description: Kết quả gỡ địa chỉ push.
+      required: [deleted]
+      properties:
+        deleted: { type: boolean, description: '`true` nếu có dòng của người gọi và đã xoá; `false` nếu token lạ hoặc thuộc tài khoản khác (không xoá gì, vẫn `200`).' }
+    PushTokenDeleteEnvelope:
+      type: object
+      required: [success, data]
+      properties:
+        success: { type: boolean, const: true }
+        data: { $ref: '#/components/schemas/PushTokenDeleteResponse' }

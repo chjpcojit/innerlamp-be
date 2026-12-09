@@ -34,7 +34,7 @@ func sampleSutra() domain.Sutra {
 		ID: "tam-kinh", SortOrder: 3, Tradition: domain.TraditionMahayana, Kind: domain.KindSutra,
 		Collection: "Bát Nhã", Reference: "Taishō T0251", Titles: map[string]string{"vi": "Tâm Kinh", "en": "Heart Sutra"},
 		DailyChant: true, Purposes: []domain.Purpose{domain.PurposeHocGiaoLy}, DurationMinutes: intPtr(4),
-		ReviewStatus: "UNREVIEWED",
+		ReviewStatus:  "UNREVIEWED",
 		OriginalTitle: "Bát Nhã Ba La Mật Đa Tâm Kinh", Author: "", HanTranslator: "Huyền Trang", HanTranslationYear: intPtr(649),
 		ReferenceNote: "Bản tụng", Summary: "Kinh ngắn về tính Không.",
 		Deities: []domain.SutraDeity{

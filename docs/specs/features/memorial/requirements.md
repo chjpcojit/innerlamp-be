@@ -1,8 +1,8 @@
 # Requirements — memorial
 
-Version: 4.4
-Last updated: 2026-12-08
-Status: v1 CRUD (US-MEM-01..04, 5 route) và ảnh (US-MEM-05, 2 route — Phase 6) đã implement. **Phase 7–9 đã implement 2026-12-08:** vector AC46, contract `openapi.yaml` v4.0.0, migration `0041`, planner/`ReplanUser` (AC34–AC39), profile `timezone` + replan hook (AC37). **Phase 10 (job gửi nhắc, US-MEM-07) chưa làm — chặn bởi feature notification (ADR-0001).** Marker mở: feature notification; không còn câu hỏi product.
+Version: 4.5
+Last updated: 2026-12-09
+Status: v1 CRUD (US-MEM-01..04, 5 route) và ảnh (US-MEM-05, 2 route — Phase 6) đã implement. **Phase 7–9 đã implement 2026-12-08:** vector AC46, contract `openapi.yaml` v4.0.0, migration `0041`, planner/`ReplanUser` (AC34–AC39), profile `timezone` + replan hook (AC37). **Phase 10 (job gửi nhắc, US-MEM-07) chưa làm — feature notification đã có spec v1.0 (2026-12-09), nhưng code vẫn chờ.** Không còn câu hỏi product.
 Module: `memorial`
 Code: `services/appService/`
 Product spec: `docs/product/memorial/product.md` @ v2.1
@@ -141,7 +141,7 @@ Spec platform (layer 2) của **Sổ giỗ chạp** cho backend. Hành vi sản 
 38. WHEN a user has never reported a time zone, THE SYSTEM SHALL plan that user's reminders in `Asia/Ho_Chi_Minh` (giá trị mặc định của `users.timezone`). (BR-MEM-11)
 39. WHEN a memorial has a reminder but no plan (`next_reminder_at IS NULL` — dòng có từ trước migration v4.0, hoặc lần tính lại trước đó lỗi), THE SYSTEM SHALL plan it at the start of the next job run (AC40) with the same rule as AC34, before any delivery. (platform)
 
-## US-MEM-07: Gửi nhắc giỗ (job hằng giờ, Phase 10, chưa làm — chặn notification)
+## US-MEM-07: Gửi nhắc giỗ (job hằng giờ, Phase 10, chưa làm — chờ code notification)
 
 ## User Story
 
@@ -196,7 +196,7 @@ Request tạo/sửa gửi cùng các field trên trừ `id`, `photo_url`, `creat
 
 ## Out of scope (this feature boundary, not tracked here)
 
-- **Feature notification** (ADR-0001): bảng inbox, API list/unread/mark-read, đăng ký/xoá push token, `pkg/push` + `pkg/push/fcm`, dọn token khi đăng xuất hoặc FCM báo token hỏng, công tắc thông báo của tài khoản. Memorial chỉ gọi vào nó (xem Pending).
+- **Feature notification** (ADR-0001): bảng `notifications`, API list/unread/mark-read, đăng ký/xoá push token, `pkg/push` + `pkg/push/fcm`, dọn token khi đăng xuất hoặc FCM báo token hỏng, công tắc thông báo của tài khoản. Memorial chỉ gọi vào nó (spec v1.0 đã có; xem Pending).
 - Trả kỳ giỗ tới / số ngày còn lại / lần giỗ trong API, lọc "giỗ trong 30 ngày tới", sắp theo ngày giỗ — client tính (BR-MEM-08, 09; product §3.6).
 - Hạ tầng: tạo Cloud Scheduler job, Cloud Run Job, service account và quyền FCM — làm ở hạ tầng (ADR-0002 Follow-ups), spec này chỉ định nghĩa binary.
 - Chia sẻ sổ giỗ cho người khác (gia đình cùng xem/sửa) — chỉ chủ sở hữu.
@@ -210,9 +210,9 @@ Request tạo/sửa gửi cùng các field trên trừ `id`, `photo_url`, `creat
 
 ## Pending (not yet implemented)
 
-- Job gửi nhắc (US-MEM-07) — Phase 10, bị chặn bởi feature notification.
+- Job gửi nhắc (US-MEM-07) — Phase 10, chưa code; phụ thuộc `docs/specs/features/notification/` v1.0 (2026-12-09).
 
-> ⚠️ Not confirmed: feature notification (ADR-0001) chưa có spec (`docs/specs/features/notification/` chưa tồn tại) — schema inbox, cột/ràng buộc UNIQUE cho idempotency key, cách ghi một notification **trong cùng transaction** với job (AC40), cổng gửi push sau commit (AC43), dữ liệu một notification loại memorial mang theo — chặn Phase 10 (AC40–AC43); spec này chỉ nêu những gì memorial cần (xem `design.md` "Phụ thuộc feature notification").
+Spec notification v1.0 đã có (2026-12-09): bảng `notifications` với UNIQUE `(user_id, idempotency_key)`, `NotificationWriter.InsertTx`/`DeleteByTargetTx`, `Dispatch` sau commit và `pkg/push` + `pkg/push/fcm`. Phase 10 vẫn chưa code; xem `design.md` "Phụ thuộc feature notification".
 
 ## Ghi chú kỹ thuật liên quan
 

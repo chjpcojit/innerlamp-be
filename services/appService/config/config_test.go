@@ -1235,3 +1235,48 @@ func TestServerConfig_Validate(t *testing.T) {
 		})
 	}
 }
+
+func TestNotificationConfigValidate(t *testing.T) {
+	valid := func() NotificationConfig {
+		return NotificationConfig{
+			PageSize: 50, MaxPageSize: 100, MaxTokensPerUser: 10,
+			RateLimit: NotificationRateLimitConfig{
+				Read:  NotificationRateLimit{Max: 120, Window: Duration(time.Minute)},
+				Write: NotificationRateLimit{Max: 60, Window: Duration(time.Minute)},
+				Token: NotificationRateLimit{Max: 10, Window: Duration(time.Minute)},
+			},
+			Push: NotificationPushConfig{Enabled: false, Provider: "fcm", Timeout: Duration(5 * time.Second)},
+		}
+	}
+	if err := valid().Validate(); err != nil {
+		t.Fatalf("valid notification config rejected: %v", err)
+	}
+
+	cases := map[string]func(*NotificationConfig){
+		"page size zero":       func(c *NotificationConfig) { c.PageSize = 0 },
+		"max below page":       func(c *NotificationConfig) { c.MaxPageSize = 10 },
+		"token cap zero":       func(c *NotificationConfig) { c.MaxTokensPerUser = 0 },
+		"read budget zero":     func(c *NotificationConfig) { c.RateLimit.Read.Max = 0 },
+		"write window zero":    func(c *NotificationConfig) { c.RateLimit.Write.Window = 0 },
+		"token budget zero":    func(c *NotificationConfig) { c.RateLimit.Token.Max = 0 },
+		"enabled without id":   func(c *NotificationConfig) { c.Push.Enabled = true },
+		"enabled without prov": func(c *NotificationConfig) { c.Push.Enabled = true; c.Push.ProjectID = "p"; c.Push.Provider = " " },
+		"enabled without ttl":  func(c *NotificationConfig) { c.Push.Enabled = true; c.Push.ProjectID = "p"; c.Push.Timeout = 0 },
+	}
+	for name, edit := range cases {
+		t.Run(name, func(t *testing.T) {
+			c := valid()
+			edit(&c)
+			if err := c.Validate(); err == nil {
+				t.Fatal("Validate() = nil, want an error")
+			}
+		})
+	}
+
+	// Disabled push needs no project id at all.
+	c := valid()
+	c.Push.ProjectID = ""
+	if err := c.Validate(); err != nil {
+		t.Fatalf("disabled push rejected: %v", err)
+	}
+}
