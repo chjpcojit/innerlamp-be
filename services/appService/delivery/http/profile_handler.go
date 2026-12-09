@@ -69,6 +69,7 @@ type profilePatchRequest struct {
 	FullName           optionalString `json:"full_name"`
 	DharmaName         optionalString `json:"dharma_name"`
 	OrdinationTempleID optionalString `json:"ordination_temple_id"`
+	Timezone           optionalString `json:"timezone"`
 }
 
 type avatarUploadRequest struct {
@@ -90,9 +91,11 @@ type templeRefResponse struct {
 // are always present. The storage object key is deliberately not here: only the
 // signed address is (AC5, AC6).
 type profileResponse struct {
-	Email              string             `json:"email"`
-	EmailVerified      bool               `json:"email_verified"`
-	PhoneNumber        string             `json:"phone_number"`
+	Email         string `json:"email"`
+	EmailVerified bool   `json:"email_verified"`
+	PhoneNumber   string `json:"phone_number"`
+	// Timezone is always present, never omitted or null (AC32).
+	Timezone           string             `json:"timezone"`
 	FullName           *string            `json:"full_name,omitempty"`
 	DharmaName         *string            `json:"dharma_name,omitempty"`
 	OrdinationTemple   *templeRefResponse `json:"ordination_temple,omitempty"`
@@ -104,7 +107,7 @@ func newProfileResponse(v *domain.ProfileView) profileResponse {
 	p := v.Profile
 	r := profileResponse{
 		Email: p.Email, EmailVerified: p.EmailVerified, PhoneNumber: p.PhoneNumber,
-		FullName: p.FullName, DharmaName: p.DharmaName, AvatarURL: v.AvatarURL,
+		Timezone: p.Timezone, FullName: p.FullName, DharmaName: p.DharmaName, AvatarURL: v.AvatarURL,
 	}
 	if p.OrdinationTemple != nil {
 		r.OrdinationTemple = &templeRefResponse{ID: p.OrdinationTemple.ID, Name: p.OrdinationTemple.Name}
@@ -168,6 +171,7 @@ func (h *ProfileHandler) Patch(w http.ResponseWriter, r *http.Request) {
 		FullName:           req.FullName.domain(),
 		DharmaName:         req.DharmaName.domain(),
 		OrdinationTempleID: req.OrdinationTempleID.domain(),
+		Timezone:           req.Timezone.domain(),
 	})
 	h.respond(w, r, v, err)
 }

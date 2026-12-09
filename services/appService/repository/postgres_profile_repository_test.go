@@ -315,3 +315,36 @@ func TestProfileRepository_Update_FullNameRoundTrip(t *testing.T) {
 	require.NotNil(t, again.FullName)
 	assert.Equal(t, "Nguyễn Văn An", *again.FullName)
 }
+
+// TestProfileRepository_Timezone — users.timezone is read by Get, written with
+// the other fields in the same UPDATE, and never cleared.
+func TestProfileRepository_Timezone(t *testing.T) {
+	repo, db := newProfileRepo(t)
+	ctx := context.Background()
+	uid := insertUser(t, db, "0900000001", "a@example.com")
+
+	got, err := repo.Get(ctx, uid)
+	require.NoError(t, err)
+	assert.Equal(t, "Asia/Ho_Chi_Minh", got.Timezone, "AC32: column default")
+
+	// A value is stored and read back unchanged (no case folding).
+	got, err = repo.Update(ctx, uid, domain.ProfilePatch{
+		DharmaName: opt("Thanh Liên"),
+		Timezone:   opt("America/Los_Angeles"),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "America/Los_Angeles", got.Timezone)
+	require.NotNil(t, got.DharmaName)
+	assert.Equal(t, "Thanh Liên", *got.DharmaName, "the other fields of the same UPDATE still apply")
+
+	var stored string
+	require.NoError(t, db.QueryRow(ctx, `SELECT timezone FROM users WHERE id = $1`, uid).Scan(&stored))
+	assert.Equal(t, "America/Los_Angeles", stored)
+
+	// A patch that tries to clear it is refused by the repository, and the row
+	// keeps its value.
+	_, err = repo.Update(ctx, uid, domain.ProfilePatch{Timezone: clear()})
+	require.Error(t, err)
+	require.NoError(t, db.QueryRow(ctx, `SELECT timezone FROM users WHERE id = $1`, uid).Scan(&stored))
+	assert.Equal(t, "America/Los_Angeles", stored)
+}

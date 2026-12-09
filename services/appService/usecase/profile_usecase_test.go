@@ -39,10 +39,18 @@ func profileTestConfig() config.ProfileConfig {
 	}
 }
 
+// mockReplanner records the profile -> memorial replan call.
+type mockReplanner struct{ mock.Mock }
+
+func (m *mockReplanner) ReplanUser(ctx context.Context, userID int64) error {
+	return m.Called(ctx, userID).Error(0)
+}
+
 type profileFixture struct {
-	uc      *ProfileUsecase
-	repo    *domain.MockProfileRepository
-	storage *domain.MockAvatarStorage
+	uc        *ProfileUsecase
+	repo      *domain.MockProfileRepository
+	storage   *domain.MockAvatarStorage
+	replanner *mockReplanner
 	// calls records the order of side effects across both mocks.
 	calls []string
 }
@@ -50,10 +58,11 @@ type profileFixture struct {
 func newProfileFixture(t *testing.T) *profileFixture {
 	t.Helper()
 	f := &profileFixture{
-		repo:    &domain.MockProfileRepository{},
-		storage: &domain.MockAvatarStorage{},
+		repo:      &domain.MockProfileRepository{},
+		storage:   &domain.MockAvatarStorage{},
+		replanner: &mockReplanner{},
 	}
-	f.uc = NewProfileUsecase(f.repo, f.storage, profileTestConfig(), newLogger())
+	f.uc = NewProfileUsecase(f.repo, f.storage, f.replanner, profileTestConfig(), newLogger())
 	f.uc.now = func() time.Time { return profileNow }
 	f.uc.newID = func() string { return profileNewID }
 	return f
@@ -615,4 +624,107 @@ func TestProfileUsecase_Update_FullNameAtLimitIsAccepted(t *testing.T) {
 	_, err := f.uc.Update(context.Background(), profileUserID, domain.ProfilePatch{FullName: set(name)})
 
 	require.NoError(t, err)
+}
+
+// ---- timezone (v1.6) ---------------------------------------------------
+
+func TestProfileUsecase_Update_TimezoneIsTrimmedAndStored(t *testing.T) {
+	f := newProfileFixture(t)
+	f.repo.On("Update", mock.Anything, profileUserID,
+		domain.ProfilePatch{Timezone: set("America/Los_Angeles")}).Return(profileFor(nil), nil)
+	f.replanner.On("ReplanUser", mock.Anything, profileUserID).Return(nil)
+
+	_, err := f.uc.Update(context.Background(), profileUserID,
+		domain.ProfilePatch{Timezone: set("  America/Los_Angeles  ")})
+
+	require.NoError(t, err)
+	f.repo.AssertExpectations(t)
+	f.replanner.AssertExpectations(t)
+}
+
+func TestProfileUsecase_Update_TimezoneRejectsUnusableValues(t *testing.T) {
+	tests := map[string]domain.OptionalString{
+		"null":               cleared(),
+		"empty":              set(""),
+		"only whitespace":    set(" \t "),
+		"Local":              set("Local"),
+		"not an IANA zone":   set("Mars/Olympus"),
+		"offset, not a name": set("+07:00"),
+		"too long":           set(strings.Repeat("a", 65)),
+	}
+	for name, in := range tests {
+		t.Run(name, func(t *testing.T) {
+			f := newProfileFixture(t)
+
+			_, err := f.uc.Update(context.Background(), profileUserID, domain.ProfilePatch{Timezone: in})
+
+			var bad *domain.ProfileValidationError
+			require.ErrorAs(t, err, &bad)
+			assert.Equal(t, "timezone", bad.Field)
+			f.repo.AssertNotCalled(t, "Update", mock.Anything, mock.Anything, mock.Anything)
+			f.replanner.AssertNotCalled(t, "ReplanUser", mock.Anything, mock.Anything)
+		})
+	}
+}
+
+// AC34: the replan runs after the profile write, and AC36: every report of the
+// zone replans, even when the value did not change.
+func TestProfileUsecase_Update_TimezoneReplansAfterTheWrite(t *testing.T) {
+	f := newProfileFixture(t)
+	f.repo.On("Update", mock.Anything, profileUserID, mock.Anything).
+		Run(f.record("update")).Return(profileFor(nil), nil)
+	f.replanner.On("ReplanUser", mock.Anything, profileUserID).
+		Run(f.record("replan")).Return(nil)
+
+	for i := 0; i < 2; i++ {
+		_, err := f.uc.Update(context.Background(), profileUserID,
+			domain.ProfilePatch{Timezone: set("Asia/Ho_Chi_Minh")})
+		require.NoError(t, err)
+	}
+
+	assert.Equal(t, []string{"update", "replan", "update", "replan"}, f.calls)
+}
+
+// AC35: a replan failure is returned (500) but the profile write stays.
+func TestProfileUsecase_Update_ReplanFailureKeepsTheProfileWrite(t *testing.T) {
+	f := newProfileFixture(t)
+	boom := errors.New("replan failed")
+	f.repo.On("Update", mock.Anything, profileUserID, mock.Anything).Return(profileFor(nil), nil)
+	f.replanner.On("ReplanUser", mock.Anything, profileUserID).Return(boom)
+
+	view, err := f.uc.Update(context.Background(), profileUserID,
+		domain.ProfilePatch{Timezone: set("America/Los_Angeles")})
+
+	require.ErrorIs(t, err, boom)
+	assert.Nil(t, view)
+	f.repo.AssertExpectations(t)
+}
+
+func TestProfileUsecase_Update_WithoutTimezoneDoesNotReplan(t *testing.T) {
+	f := newProfileFixture(t)
+	f.repo.On("Update", mock.Anything, profileUserID, mock.Anything).Return(profileFor(nil), nil)
+
+	_, err := f.uc.Update(context.Background(), profileUserID, domain.ProfilePatch{DharmaName: set("A")})
+
+	require.NoError(t, err)
+	f.replanner.AssertNotCalled(t, "ReplanUser", mock.Anything, mock.Anything)
+}
+
+// TestProfileUsecase_Update_TimezoneErrorLeavesOtherFieldsUnwritten — a bad zone
+// rejects the whole request before the first write (AC33), even when the same
+// body carries a valid full_name.
+func TestProfileUsecase_Update_TimezoneErrorLeavesOtherFieldsUnwritten(t *testing.T) {
+	f := newProfileFixture(t)
+	in := domain.ProfilePatch{
+		FullName: set("Nguyễn Văn An"),
+		Timezone: set("Mars/Olympus"),
+	}
+
+	_, err := f.uc.Update(context.Background(), profileUserID, in)
+
+	var bad *domain.ProfileValidationError
+	require.ErrorAs(t, err, &bad)
+	assert.Equal(t, "timezone", bad.Field)
+	f.repo.AssertNotCalled(t, "Update", mock.Anything, mock.Anything, mock.Anything)
+	f.replanner.AssertNotCalled(t, "ReplanUser", mock.Anything, mock.Anything)
 }

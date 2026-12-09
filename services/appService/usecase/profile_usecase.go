@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -28,19 +29,20 @@ var avatarExtensions = map[string]string{
 // ProfileUsecase serves a user's own profile: read, partial edit, and the
 // avatar upload / confirm / remove flow (docs/specs/features/profile).
 type ProfileUsecase struct {
-	repo    domain.ProfileRepository
-	storage domain.AvatarStorage
-	cfg     config.ProfileConfig
-	logger  logging.Logger
+	repo      domain.ProfileRepository
+	storage   domain.AvatarStorage
+	replanner domain.MemorialReminderReplanner
+	cfg       config.ProfileConfig
+	logger    logging.Logger
 
 	now   func() time.Time
 	newID func() string
 }
 
 // NewProfileUsecase wires the use case.
-func NewProfileUsecase(repo domain.ProfileRepository, storage domain.AvatarStorage, cfg config.ProfileConfig, logger logging.Logger) *ProfileUsecase {
+func NewProfileUsecase(repo domain.ProfileRepository, storage domain.AvatarStorage, replanner domain.MemorialReminderReplanner, cfg config.ProfileConfig, logger logging.Logger) *ProfileUsecase {
 	return &ProfileUsecase{
-		repo: repo, storage: storage, cfg: cfg, logger: logger,
+		repo: repo, storage: storage, replanner: replanner, cfg: cfg, logger: logger,
 		now:   time.Now,
 		newID: uuid.NewString,
 	}
@@ -81,6 +83,18 @@ func (u *ProfileUsecase) Update(ctx context.Context, userID int64, in domain.Pro
 	if err != nil {
 		return nil, fmt.Errorf("update profile: %w", err)
 	}
+
+	// The profile write is already committed (one UPDATE); a replan failure must
+	// not undo it (AC35). It is reported as a 500 so the client retries the same
+	// zone, which recomputes from the saved value (AC36).
+	if patch.Timezone.Set {
+		if u.replanner == nil {
+			return nil, errors.New("profile: memorial reminder replanner is not configured")
+		}
+		if err := u.replanner.ReplanUser(ctx, userID); err != nil {
+			return nil, fmt.Errorf("replan memorial reminders for user %d: %w", userID, err)
+		}
+	}
 	return u.view(ctx, p)
 }
 
@@ -109,6 +123,30 @@ func (u *ProfileUsecase) normalizePatch(ctx context.Context, in domain.ProfilePa
 			}
 			out.DharmaName.Value = name
 		}
+	}
+
+	if in.Timezone.Set {
+		if in.Timezone.Value == nil {
+			return domain.ProfilePatch{}, invalidProfile("timezone", "timezone cannot be cleared")
+		}
+		zone := strings.TrimSpace(*in.Timezone.Value)
+		if zone == "" {
+			return domain.ProfilePatch{}, invalidProfile("timezone", "timezone must be an IANA zone name")
+		}
+		if zone == "Local" {
+			return domain.ProfilePatch{}, invalidProfile("timezone", "timezone must be an IANA zone name")
+		}
+		// users.timezone is VARCHAR(64); reject before the UPDATE so an
+		// oversized name is a 400, not a database error.
+		if utf8.RuneCountInString(zone) > 64 {
+			return domain.ProfilePatch{}, invalidProfile("timezone", "timezone must be at most 64 characters")
+		}
+		// time.LoadLocation is case-sensitive on Linux; that is intended: the
+		// canonical IANA spelling is what gets stored and planned with.
+		if _, err := time.LoadLocation(zone); err != nil {
+			return domain.ProfilePatch{}, invalidProfile("timezone", "timezone must be an IANA zone name")
+		}
+		out.Timezone = domain.OptionalString{Set: true, Value: &zone}
 	}
 
 	if in.OrdinationTempleID.Set {
