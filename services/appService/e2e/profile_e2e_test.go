@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -17,6 +18,7 @@ type profileData struct {
 	Email            string `json:"email"`
 	EmailVerified    bool   `json:"email_verified"`
 	PhoneNumber      string `json:"phone_number"`
+	Timezone         string `json:"timezone"`
 	DharmaName       string `json:"dharma_name"`
 	OrdinationTemple *struct {
 		ID   string `json:"id"`
@@ -112,6 +114,62 @@ func TestProfileFlow_E2E(t *testing.T) {
 		for _, internal := range []string{"id", "user_id", "password_hash", "avatar_object", "created_at", "updated_at"} {
 			assert.NotContains(t, keys, internal, "AC6")
 		}
+	})
+
+	t.Run("AC32-AC36: timezone is stored, replans memorials, and is idempotent", func(t *testing.T) {
+		api.t = t
+		phone := api.registerUser()
+		token := api.login(phone, deviceA).AccessToken
+
+		res := api.do(http.MethodGet, "/v1/users/me", nil, token)
+		require.Equal(t, http.StatusOK, res.status, res.raw)
+		var p profileData
+		res.data(&p)
+		assert.Equal(t, "Asia/Ho_Chi_Minh", p.Timezone, "AC32: never reported defaults to Vietnam")
+
+		var uid int64
+		require.NoError(t, db.QueryRow(context.Background(),
+			`SELECT id FROM users WHERE email = $1`, e2eEmail(phone)).Scan(&uid))
+		var memorialID int64
+		require.NoError(t, db.QueryRow(context.Background(), `INSERT INTO memorials
+			(user_id, full_name, relationship, death_calendar, death_day, death_month, death_leap_month,
+			 reminder_days_before, reminder_time)
+			VALUES ($1, 'Ông', 'OTHER', 'lunar', 15, 10, false, 1, '07:00') RETURNING id`, uid).Scan(&memorialID))
+
+		res = api.do(http.MethodPatch, "/v1/users/me", map[string]any{"timezone": " America/Los_Angeles "}, token)
+		require.Equal(t, http.StatusOK, res.status, res.raw)
+		res.data(&p)
+		assert.Equal(t, "America/Los_Angeles", p.Timezone, "AC33: trimmed before storing")
+
+		la, err := time.LoadLocation("America/Los_Angeles")
+		require.NoError(t, err)
+		var at, date time.Time
+		require.NoError(t, db.QueryRow(context.Background(),
+			`SELECT next_reminder_at, next_anniversary_date FROM memorials WHERE id = $1`, memorialID).Scan(&at, &date))
+		assert.Equal(t, 7, at.In(la).Hour(), "AC34: reminder time in the account zone")
+		assert.Equal(t, date.AddDate(0, 0, -1).Format("2006-01-02"), at.In(la).Format("2006-01-02"),
+			"AC34: one day before the anniversary, in the account zone")
+
+		// AC36: reporting the same zone again returns 200 and keeps one plan.
+		beforeAt, beforeDate := at, date
+		res = api.do(http.MethodPatch, "/v1/users/me", map[string]any{"timezone": "America/Los_Angeles"}, token)
+		require.Equal(t, http.StatusOK, res.status, res.raw)
+		require.NoError(t, db.QueryRow(context.Background(),
+			`SELECT next_reminder_at, next_anniversary_date FROM memorials WHERE id = $1`, memorialID).Scan(&at, &date))
+		assert.True(t, at.Equal(beforeAt), "AC36: same zone, same plan")
+		assert.True(t, date.Equal(beforeDate))
+
+		// AC33: a bad zone is a 400 naming the field, and nothing changes.
+		res = api.do(http.MethodPatch, "/v1/users/me", map[string]any{"timezone": "Mars/Olympus"}, token)
+		assert.Equal(t, http.StatusBadRequest, res.status, res.raw)
+		assert.Equal(t, "VALIDATION_ERROR", res.errorCode())
+		assert.Equal(t, "timezone", res.details()["field"])
+		res = api.do(http.MethodGet, "/v1/users/me", nil, token)
+		res.data(&p)
+		assert.Equal(t, "America/Los_Angeles", p.Timezone, "a rejected request changes nothing")
+
+		// A replan failure cannot be injected through the binary; it is covered
+		// by the use case and handler tests (AC35).
 	})
 
 	t.Run("full_name: read after registration, editable, never clearable", func(t *testing.T) {

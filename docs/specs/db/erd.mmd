@@ -14,6 +14,7 @@
 %%        0035_temple_events.sql (su kien cua chua, mot bang co cot lap; docs/specs/features/temple-event/design.md)
 %%        0036_temple_announcements.sql (thong bao cua chua + don vi phat hanh + users.receive_temple_announcements; docs/specs/features/temple-announcement/design.md)
 %%        0037_auth_email_identity.sql (ADR-0003: otp_codes/otp_send_limits/pending_registration theo email, users.email chu thuong; buoc 5 login_attempts + 7 auth_rate_limits hoan sang migration sau)
+%%        0041_memorial_reminders.sql (so gio v4.0: users.timezone, memorials.next_reminder_at/next_anniversary_date; bo reminder_timezone + add_to_os_reminder)
 %% Quy ước: quan hệ nét liền (--) = FK có cưỡng chế; nét đứt (..) = ràng buộc logic, KHÔNG FK.
 erDiagram
     users {
@@ -27,6 +28,7 @@ erDiagram
         varchar(64) ordination_temple_id FK "NULL, temples.id (0023, thay ordination_place)"
         varchar(255) avatar_object "NULL, khoa object avatar trong bucket (0029), khong phai URL"
         boolean receive_temple_announcements "NOT NULL DEFAULT true, cong tac nhan thong bao cua chua, dung chung moi thiet bi (0036)"
+        varchar(64) timezone "NOT NULL DEFAULT 'Asia/Ho_Chi_Minh', IANA; mui gio tai khoan cho gio nhac (0041, AC38)"
         timestamptz created_at "NOT NULL DEFAULT now()"
         timestamptz updated_at "NOT NULL DEFAULT now()"
     }
@@ -219,10 +221,10 @@ erDiagram
         boolean death_leap_month "NULL, thang nhuan (chi lunar), nhu death_day"
         varchar(1000) note "NULL"
         text photo_object_key "NULL, luon NULL cho toi khi lam anh (TD-001 memorial)"
-        smallint reminder_days_before "NULL, 0-30; 3 cot reminder_* cung NULL hoac cung co gia tri"
-        time reminder_time "NULL, HH:mm"
-        varchar(64) reminder_timezone "NULL, IANA"
-        boolean add_to_os_reminder "NOT NULL DEFAULT false, chi true khi co reminder; la y dinh, khong phai trang thai may"
+        smallint reminder_days_before "NULL, 0-30; cung NULL hoac cung co gia tri voi reminder_time (0041)"
+        time reminder_time "NULL, HH:mm; nhac moi ngay theo users.timezone"
+        timestamptz next_reminder_at "NULL, v4.0 dan xuat: thoi diem nhac ke tiep (UTC), NULL = chua co ke hoach (0041)"
+        date next_anniversary_date "NULL, v4.0 dan xuat: ngay duong cua ky gio ma nhac do thuoc ve; NULL cung cap voi next_reminder_at (0041)"
         timestamptz created_at "NOT NULL DEFAULT now()"
         timestamptz updated_at "NOT NULL DEFAULT now()"
     }

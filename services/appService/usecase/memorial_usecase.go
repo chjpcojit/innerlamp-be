@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -22,15 +21,14 @@ import (
 // ranges). They are schema, not tuning knobs, so they are constants; the only
 // tunable (the per-user cap) comes from config.MemorialConfig.
 const (
-	memorialFullNameMax    = 100
-	memorialNoteMax        = 1000
-	memorialMinDeathYear   = 1900
-	memorialMaxReminderDay = 30
-	memorialDefaultZone    = "Asia/Ho_Chi_Minh"
+	memorialFullNameMax  = 100
+	memorialNoteMax      = 1000
+	memorialMinDeathYear = 1900
 )
 
-// memorialClockTime matches a 24h "HH:mm" with two digits each.
-var memorialClockTime = regexp.MustCompile(`^([01]\d|2[0-3]):[0-5]\d$`)
+// MemorialUsecase implements the replanner port the profile module calls when
+// the account time zone changes (AC37).
+var _ domain.MemorialReminderReplanner = (*MemorialUsecase)(nil)
 
 // daysInSolarMonth lets February take 29: with no year there is no way to know
 // whether it is a leap year, so the day is not rejected.
@@ -72,7 +70,7 @@ func (u *MemorialUsecase) Create(ctx context.Context, userID int64, in domain.Me
 	}
 	m.UserID = userID
 
-	created, err := u.memorials.Create(ctx, m, u.cfg.MaxPerUser)
+	created, err := u.memorials.Create(ctx, m, u.cfg.MaxPerUser, u.planFunc(u.now()))
 	if err != nil {
 		return nil, fmt.Errorf("create memorial: %w", err)
 	}
@@ -116,12 +114,38 @@ func (u *MemorialUsecase) Update(ctx context.Context, userID, id int64, in domai
 	m.ID = id
 	m.UserID = userID
 
-	updated, err := u.memorials.Update(ctx, m)
+	updated, err := u.memorials.Update(ctx, m, u.planFunc(u.now()))
 	if err != nil {
 		return nil, fmt.Errorf("update memorial %d: %w", id, err)
 	}
 	_ = u.attachPhotoURL(ctx, updated)
 	return updated, nil
+}
+
+// ReplanUser recomputes the reminder plan of every one of the user's memorials
+// that has a reminder, in one transaction. The profile use case calls it right
+// after saving a new account time zone; a failure leaves the old plans untouched
+// (AC37).
+func (u *MemorialUsecase) ReplanUser(ctx context.Context, userID int64) error {
+	if err := u.memorials.ReplanUser(ctx, userID, u.planFunc(u.now())); err != nil {
+		return fmt.Errorf("replan memorials for user %d: %w", userID, err)
+	}
+	return nil
+}
+
+// planFunc closes over one "now" so every row of a request is planned against
+// the same instant, and takes today's date from the account zone (Step C-2).
+func (u *MemorialUsecase) planFunc(now time.Time) domain.PlanFunc {
+	return func(m *domain.Memorial, loc *time.Location) (*domain.ReminderPlan, error) {
+		if m.Reminder == nil {
+			return nil, nil
+		}
+		plan, err := domain.PlanReminder(m, loc, now, now.In(loc))
+		if err != nil {
+			return nil, err
+		}
+		return &plan, nil
+	}
 }
 
 // Delete removes one of the user's memorials, or returns domain.ErrMemorialNotFound.
@@ -245,7 +269,7 @@ func invalid(field, message string) error {
 // Validation order follows the request's field order so the first reported
 // field is the first broken one.
 func (u *MemorialUsecase) build(in domain.MemorialInput) (*domain.Memorial, error) {
-	m := &domain.Memorial{AddToOSReminder: in.AddToOSReminder}
+	m := &domain.Memorial{}
 
 	name := strings.TrimSpace(in.FullName)
 	if name == "" {
@@ -288,9 +312,6 @@ func (u *MemorialUsecase) build(in domain.MemorialInput) (*domain.Memorial, erro
 	}
 	m.Reminder = reminder
 
-	if in.AddToOSReminder && reminder == nil {
-		return nil, invalid("add_to_os_reminder", "add_to_os_reminder requires a reminder")
-	}
 	return m, nil
 }
 
@@ -349,26 +370,42 @@ func (u *MemorialUsecase) applyDeathDate(m *domain.Memorial, in domain.MemorialI
 	return nil
 }
 
-// buildReminder validates the optional reminder. nil in means no reminder.
+// buildReminder validates the optional reminder against the fixed choice sets
+// (AC9). nil in means no reminder. The schema's wider 0..30 range is only for
+// rows written before v4.0; reads never re-validate them (AC17a).
 func buildReminder(in *domain.ReminderInput) (*domain.Reminder, error) {
 	if in == nil {
 		return nil, nil
 	}
-	if in.DaysBefore == nil || *in.DaysBefore < 0 || *in.DaysBefore > memorialMaxReminderDay {
-		return nil, invalid("reminder.days_before", fmt.Sprintf("days_before must be 0..%d", memorialMaxReminderDay))
+	if in.DaysBefore == nil {
+		return nil, invalid("reminder.days_before", "days_before is required")
 	}
-	if !memorialClockTime.MatchString(in.Time) {
-		return nil, invalid("reminder.time", "time must be HH:mm (24h)")
+	if !containsInt(domain.ReminderLeadChoices, *in.DaysBefore) {
+		return nil, invalid("reminder.days_before", "days_before must be 0, 1, 3 or 7")
 	}
-	zone := in.Timezone
-	if zone == "" {
-		zone = memorialDefaultZone
+	if in.Time == "" {
+		return nil, invalid("reminder.time", "time is required")
 	}
-	if zone == "Local" {
-		return nil, invalid("reminder.timezone", "timezone must be an IANA zone name")
+	if !containsString(domain.ReminderTimeChoices, in.Time) {
+		return nil, invalid("reminder.time", "time must be 06:00, 07:00, 12:00 or 19:00")
 	}
-	if _, err := time.LoadLocation(zone); err != nil {
-		return nil, invalid("reminder.timezone", "timezone must be an IANA zone name")
+	return &domain.Reminder{DaysBefore: *in.DaysBefore, Time: in.Time}, nil
+}
+
+func containsInt(values []int, v int) bool {
+	for _, x := range values {
+		if x == v {
+			return true
+		}
 	}
-	return &domain.Reminder{DaysBefore: *in.DaysBefore, Time: in.Time, Timezone: zone}, nil
+	return false
+}
+
+func containsString(values []string, v string) bool {
+	for _, x := range values {
+		if x == v {
+			return true
+		}
+	}
+	return false
 }

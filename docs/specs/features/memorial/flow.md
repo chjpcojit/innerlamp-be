@@ -1,8 +1,8 @@
 # Flow — memorial
 
-Version: 4.2
-Last updated: 2026-10-14
-Status: sơ đồ tạo (bản v1) và xoá đã được implement; v4.0 đổi Step C-3 của sơ đồ tạo và thêm sơ đồ Sửa, Báo múi giờ, Job gửi nhắc (chưa implement; J-5/J-7 chờ feature notification); sơ đồ tải/thay ảnh ⏸ hoãn (Phase 6).
+Version: 4.4
+Last updated: 2026-12-08
+Status: sơ đồ tạo (bản v1) và xoá đã được implement; v4.0 đổi Step C-3 của sơ đồ tạo và thêm sơ đồ Sửa, Báo múi giờ, Job gửi nhắc (contract v4.0.0; Phase 7–9 đã implement 2026-12-08; Phase 10 J-5/J-7 chờ feature notification); sơ đồ tải/thay ảnh (Phase 6) đã implement 2026-11-16.
 Module: `memorial`
 
 > See `changelog.md` in this folder for the version history of this spec.
@@ -44,7 +44,7 @@ sequenceDiagram
             R--xU: ErrMemorialLimitReached → ROLLBACK
         else còn chỗ
             opt có reminder
-                R->>R: LoadLocation(timezone) → plan(loc) → next_reminder_at, next_anniversary_date
+                R->>R: LoadLocation(timezone) → plan(m, loc) → next_reminder_at, next_anniversary_date
             end
             R->>DB: INSERT INTO memorials (..., next_reminder_at, next_anniversary_date) RETURNING id, created_at, updated_at
             R->>DB: COMMIT
@@ -92,7 +92,7 @@ sequenceDiagram
         R->>DB: BEGIN
         R->>DB: SELECT timezone FROM users WHERE id=$userID FOR SHARE
         opt có reminder
-            R->>R: LoadLocation → plan(loc) (thời điểm kỳ này đã qua → kỳ sau)
+            R->>R: LoadLocation → plan(m, loc) (thời điểm kỳ này đã qua → kỳ sau)
         end
         R->>DB: UPDATE memorials SET …, next_reminder_at, next_anniversary_date, updated_at WHERE id AND user_id RETURNING …
         Note over R,DB: nếu job đang khoá dòng (J-3) thì chờ job commit, rồi ghi đè kế hoạch
@@ -144,7 +144,7 @@ sequenceDiagram
         R->>DB: SELECT timezone FROM users WHERE id=$1 FOR SHARE
         R->>DB: SELECT … FROM memorials WHERE user_id=$1 AND reminder_days_before IS NOT NULL FOR UPDATE
         loop mỗi mục có nhắc (≤ 100)
-            R->>R: plan(loc)
+            R->>R: plan(m, loc)
             R->>DB: UPDATE memorials SET next_reminder_at, next_anniversary_date WHERE id=$
         end
         alt lỗi
@@ -249,7 +249,7 @@ flowchart TB
 
 ## Sequence — Tải/thay ảnh (PUT /v1/memorials/{id}/photo)
 
-> ⏸ **HOÃN (Phase 6)** — mirror của flow cùng tên trong `design.md`; chưa implement.
+> **Đã implement 2026-11-16 (Phase 6)** — mirror của flow cùng tên trong `design.md`.
 
 ```mermaid
 sequenceDiagram
@@ -338,7 +338,7 @@ sequenceDiagram
         R-->>U: photo_object_key (có thể NULL)
     end
 
-    opt key khác NULL (Step D-3 — ⏸ hoãn tới Phase 6, v1 key luôn NULL)
+    opt key khác NULL (Step D-3 — đã implement 2026-11-16, Phase 6)
         U->>S: Delete(key) best-effort
         Note over U,S: thất bại chỉ log, vẫn trả 200
     end

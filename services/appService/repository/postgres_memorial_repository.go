@@ -16,7 +16,7 @@ import (
 // instead of scanning a TIME value into a time.Time.
 const memorialColumns = `id, user_id, full_name, relationship, death_calendar, death_date, death_day,
 		death_month, death_leap_month, note, photo_object_key, reminder_days_before,
-		to_char(reminder_time, 'HH24:MI'), reminder_timezone, add_to_os_reminder, created_at, updated_at`
+		to_char(reminder_time, 'HH24:MI'), next_reminder_at, next_anniversary_date, created_at, updated_at`
 
 type memorialRepository struct {
 	db database.Database
@@ -32,16 +32,18 @@ func NewMemorialRepository(db database.Database) domain.MemorialRepository {
 // The users row is locked first: that serializes concurrent Creates of the same
 // user, so the count below cannot go stale between the check and the insert.
 // Without the lock two requests at 99 memorials would both see 99 and both insert.
-func (r *memorialRepository) Create(ctx context.Context, m *domain.Memorial, max int) (*domain.Memorial, error) {
+// The same lock read also yields the account time zone, so the reminder plan is
+// computed against the zone this transaction commits with (AC34).
+func (r *memorialRepository) Create(ctx context.Context, m *domain.Memorial, max int, plan domain.PlanFunc) (*domain.Memorial, error) {
 	tx, err := r.db.Begin(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("begin tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	var lockedID int64
-	if err := tx.QueryRowContext(ctx, `SELECT id FROM users WHERE id = $1 FOR UPDATE`, m.UserID).Scan(&lockedID); err != nil {
-		return nil, fmt.Errorf("lock user %d: %w", m.UserID, err)
+	timezone, err := lockUserTimezone(ctx, tx, m.UserID, "FOR UPDATE")
+	if err != nil {
+		return nil, err
 	}
 
 	var count int
@@ -52,16 +54,21 @@ func (r *memorialRepository) Create(ctx context.Context, m *domain.Memorial, max
 		return nil, domain.ErrMemorialLimitReached
 	}
 
-	days, rtime, zone := reminderColumns(m.Reminder)
+	reminder, err := reminderInTx(plan, m, timezone)
+	if err != nil {
+		return nil, err
+	}
+
+	days, rtime := reminderColumns(m.Reminder)
 	row := tx.QueryRowContext(ctx, `
 		INSERT INTO memorials
 			(user_id, full_name, relationship, death_calendar, death_date, death_day, death_month,
-			 death_leap_month, note, reminder_days_before, reminder_time, reminder_timezone, add_to_os_reminder)
+			 death_leap_month, note, reminder_days_before, reminder_time, next_reminder_at, next_anniversary_date)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 		RETURNING `+memorialColumns,
 		m.UserID, m.FullName, string(m.Relationship), string(m.DeathCalendar), nullableTime(m.DeathDate),
 		nullableInt(m.DeathDay), nullableInt(m.DeathMonth), nullableBool(m.DeathLeapMonth), nullableStringPtr(m.Note),
-		days, rtime, zone, m.AddToOSReminder)
+		days, rtime, planAt(reminder), planDate(reminder))
 	created, err := scanMemorial(row)
 	if err != nil {
 		return nil, fmt.Errorf("insert memorial: %w", err)
@@ -111,19 +118,37 @@ func (r *memorialRepository) FindByIDAndUser(ctx context.Context, id, userID int
 	return m, nil
 }
 
-// Update replaces the editable fields. owner, created_at and photo are not in the SET list.
-func (r *memorialRepository) Update(ctx context.Context, m *domain.Memorial) (*domain.Memorial, error) {
-	days, rtime, zone := reminderColumns(m.Reminder)
-	row := r.db.QueryRow(ctx, `
+// Update replaces the editable fields in one transaction: the account time zone
+// is read FOR SHARE (a concurrent zone change waits for this write, and this
+// write sees the zone it replaces), the plan is recomputed, then the row is
+// updated. owner, created_at and photo are not in the SET list.
+func (r *memorialRepository) Update(ctx context.Context, m *domain.Memorial, plan domain.PlanFunc) (*domain.Memorial, error) {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	timezone, err := lockUserTimezone(ctx, tx, m.UserID, "FOR SHARE")
+	if err != nil {
+		return nil, err
+	}
+	reminder, err := reminderInTx(plan, m, timezone)
+	if err != nil {
+		return nil, err
+	}
+
+	days, rtime := reminderColumns(m.Reminder)
+	row := tx.QueryRowContext(ctx, `
 		UPDATE memorials SET
 			full_name = $3, relationship = $4, death_calendar = $5, death_date = $6, death_day = $7,
 			death_month = $8, death_leap_month = $9, note = $10, reminder_days_before = $11,
-			reminder_time = $12, reminder_timezone = $13, add_to_os_reminder = $14, updated_at = now()
+			reminder_time = $12, next_reminder_at = $13, next_anniversary_date = $14, updated_at = now()
 		WHERE id = $1 AND user_id = $2
 		RETURNING `+memorialColumns,
 		m.ID, m.UserID, m.FullName, string(m.Relationship), string(m.DeathCalendar), nullableTime(m.DeathDate),
 		nullableInt(m.DeathDay), nullableInt(m.DeathMonth), nullableBool(m.DeathLeapMonth), nullableStringPtr(m.Note),
-		days, rtime, zone, m.AddToOSReminder)
+		days, rtime, planAt(reminder), planDate(reminder))
 	updated, err := scanMemorial(row)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -131,7 +156,67 @@ func (r *memorialRepository) Update(ctx context.Context, m *domain.Memorial) (*d
 		}
 		return nil, fmt.Errorf("update memorial: %w", err)
 	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit: %w", err)
+	}
 	return updated, nil
+}
+
+// ReplanUser recomputes next_* for every memorial of the user that has a
+// reminder, in one transaction. Rows are read FOR UPDATE and planned with the
+// zone read FOR SHARE at the start, so a concurrent zone change either waits or
+// is planned against (Step T-3).
+func (r *memorialRepository) ReplanUser(ctx context.Context, userID int64, plan domain.PlanFunc) error {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	timezone, err := lockUserTimezone(ctx, tx, userID, "FOR SHARE")
+	if err != nil {
+		return err
+	}
+
+	rows, err := tx.QueryContext(ctx, `SELECT `+memorialColumns+` FROM memorials
+		WHERE user_id = $1 AND reminder_days_before IS NOT NULL FOR UPDATE`, userID)
+	if err != nil {
+		return fmt.Errorf("query memorials to replan: %w", err)
+	}
+	var items []*domain.Memorial
+	for rows.Next() {
+		m, err := scanMemorial(rows)
+		if err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("scan memorial to replan: %w", err)
+		}
+		items = append(items, m)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return fmt.Errorf("iterate memorials to replan: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("close memorials to replan: %w", err)
+	}
+
+	for _, m := range items {
+		next, err := reminderInTx(plan, m, timezone)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE memorials
+			SET next_reminder_at = $2, next_anniversary_date = $3 WHERE id = $1`,
+			m.ID, planAt(next), planDate(next)); err != nil {
+			return fmt.Errorf("replan memorial %d: %w", m.ID, err)
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit: %w", err)
+	}
+	return nil
 }
 
 // Delete removes the memorial or returns domain.ErrMemorialNotFound.
@@ -180,18 +265,51 @@ func (r *memorialRepository) SetPhotoKey(ctx context.Context, id, userID int64, 
 	return nil, nil
 }
 
+// lockUserTimezone reads users.timezone under the requested row lock and returns
+// it. It also serves as the per-user lock that serializes writes.
+func lockUserTimezone(ctx context.Context, tx *sql.Tx, userID int64, lock string) (string, error) {
+	var timezone string
+	// lock is a package-internal constant ("FOR UPDATE"/"FOR SHARE"), never input.
+	if err := tx.QueryRowContext(ctx,
+		`SELECT timezone FROM users WHERE id = $1 `+lock, userID).Scan(&timezone); err != nil {
+		return "", fmt.Errorf("lock user %d: %w", userID, err)
+	}
+	return timezone, nil
+}
+
+// reminderInTx loads the account zone and asks the use case for the plan. A
+// memorial without a reminder has no plan (AC35).
+func reminderInTx(plan domain.PlanFunc, m *domain.Memorial, timezone string) (*domain.ReminderPlan, error) {
+	if m.Reminder == nil {
+		return nil, nil
+	}
+	loc, err := time.LoadLocation(timezone)
+	if err != nil {
+		return nil, fmt.Errorf("load timezone %q: %w", timezone, err)
+	}
+	if plan == nil {
+		return nil, errors.New("memorial: nil plan func with a reminder")
+	}
+	next, err := plan(m, loc)
+	if err != nil {
+		return nil, fmt.Errorf("plan memorial reminder: %w", err)
+	}
+	return next, nil
+}
+
 func scanMemorial(s rowScanner) (*domain.Memorial, error) {
 	var (
-		m                                   domain.Memorial
-		relationship, calendar              string
-		deathDate                           sql.NullTime
-		day, month                          sql.NullInt64
-		leap                                sql.NullBool
-		note, photoKey, remindTime, remZone sql.NullString
-		remindDays                          sql.NullInt64
+		m                          domain.Memorial
+		relationship, calendar     string
+		deathDate                  sql.NullTime
+		day, month                 sql.NullInt64
+		leap                       sql.NullBool
+		note, photoKey, remindTime sql.NullString
+		remindDays                 sql.NullInt64
+		nextAt, nextDate           sql.NullTime
 	)
 	if err := s.Scan(&m.ID, &m.UserID, &m.FullName, &relationship, &calendar, &deathDate, &day, &month, &leap,
-		&note, &photoKey, &remindDays, &remindTime, &remZone, &m.AddToOSReminder, &m.CreatedAt, &m.UpdatedAt); err != nil {
+		&note, &photoKey, &remindDays, &remindTime, &nextAt, &nextDate, &m.CreatedAt, &m.UpdatedAt); err != nil {
 		return nil, err
 	}
 
@@ -220,17 +338,44 @@ func scanMemorial(s rowScanner) (*domain.Memorial, error) {
 		m.PhotoObjectKey = &photoKey.String
 	}
 	if remindDays.Valid {
-		m.Reminder = &domain.Reminder{DaysBefore: int(remindDays.Int64), Time: remindTime.String, Timezone: remZone.String}
+		m.Reminder = &domain.Reminder{DaysBefore: int(remindDays.Int64), Time: remindTime.String}
+	}
+	if nextAt.Valid && nextDate.Valid {
+		m.Plan = &domain.ReminderPlan{
+			At: nextAt.Time.UTC(),
+			// DATE arrives at UTC midnight; normalise explicitly so the plan's
+			// anniversary is always the same instant regardless of driver.
+			AnniversaryDate: utcDate(nextDate.Time),
+		}
 	}
 	return &m, nil
 }
 
-// reminderColumns splits a reminder into its three columns; nil → three NULLs.
-func reminderColumns(rem *domain.Reminder) (days, at, zone any) {
+// reminderColumns splits a reminder into its two columns; nil → two NULLs.
+func reminderColumns(rem *domain.Reminder) (days, at any) {
 	if rem == nil {
-		return nil, nil, nil
+		return nil, nil
 	}
-	return rem.DaysBefore, rem.Time, rem.Timezone
+	return rem.DaysBefore, rem.Time
+}
+
+// planAt / planDate map a nil plan to NULL (AC35).
+func planAt(p *domain.ReminderPlan) any {
+	if p == nil {
+		return nil
+	}
+	return p.At.UTC()
+}
+
+func planDate(p *domain.ReminderPlan) any {
+	if p == nil {
+		return nil
+	}
+	return utcDate(p.AnniversaryDate)
+}
+
+func utcDate(t time.Time) time.Time {
+	return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)
 }
 
 func nullableTime(t *time.Time) any {

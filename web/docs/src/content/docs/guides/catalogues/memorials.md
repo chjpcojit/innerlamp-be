@@ -12,12 +12,16 @@ Sổ giỗ chạp là dữ liệu **riêng tư** của từng người dùng. Kh
 | Chi tiết | `GET /v1/memorials/{id}` |
 | Sửa (thay thế toàn bộ) | `PUT /v1/memorials/{id}` |
 | Xoá | `DELETE /v1/memorials/{id}` |
+| Tải lên / thay ảnh | `PUT /v1/memorials/{id}/photo` |
+| Gỡ ảnh | `DELETE /v1/memorials/{id}/photo` |
 
 Mỗi người dùng tối đa **100 mục**.
 
-## Server không tính ngày giỗ
+## Server tính ngày giỗ và nhắc
 
-Server chỉ **lưu** ngày mất và cấu hình nhắc. Server không tính ngày giỗ hằng năm, không quy đổi âm/dương và không gửi thông báo. App tự quy đổi lịch, tự sắp theo ngày giỗ kế tiếp và tự đặt nhắc local.
+Server tự quy đổi âm/dương theo lịch Việt Nam (UTC+7), tính kỳ giỗ kế tiếp và lưu kế hoạch nhắc để job gửi thông báo. Kế hoạch này là **nội bộ**: response **không** trả `next_reminder_at`/`next_anniversary_date`. App chỉ hiển thị dữ liệu người dùng đã nhập và các lời nhắc đã nhận.
+
+Múi giờ của nhắc thuộc **tài khoản**, không thuộc từng mục: client báo qua `PATCH /v1/users/me` field `timezone` (xem [Hồ sơ cá nhân](/guides/catalogues/profile/)). Chưa từng báo thì server dùng `Asia/Ho_Chi_Minh`.
 
 ## Body khi thêm / sửa
 
@@ -31,8 +35,11 @@ Server chỉ **lưu** ngày mất và cấu hình nhắc. Server không tính ng
 | `death_date` | string | một trong hai dạng | Ngày mất **dương lịch** `YYYY-MM-DD`, từ `1900-01-01` đến hôm nay. Dùng khi **biết năm**. |
 | `death_day`, `death_month`, `death_leap_month` | int, int, bool | một trong hai dạng | Dùng khi **không biết năm** (không gửi `death_date`). `lunar`: tháng 1–12, ngày 1–30, `death_leap_month` cho biết tháng nhuận. `solar`: không được `death_leap_month: true`. |
 | `note` | string | không | Tối đa 1000 ký tự. Rỗng được lưu thành `null`. |
-| `reminder` | object | không | `{days_before (0–30), time ("HH:mm"), timezone}`. `timezone` mặc định `Asia/Ho_Chi_Minh`. Không gửi hoặc `null` = không nhắc. |
-| `add_to_os_reminder` | bool | không | Mặc định `false`; `true` chỉ hợp lệ khi có `reminder`. Chỉ là **ý định** của người dùng, app tự ghi vào Reminders/Calendar của máy. |
+| `reminder` | object | không | `{days_before, time}`. `days_before` ∈ `0`, `1`, `3`, `7`; `time` ∈ `"06:00"`, `"07:00"`, `"12:00"`, `"19:00"`. Thiếu hoặc sai trả `400 VALIDATION_ERROR` với `details.field = "reminder.days_before"` / `"reminder.time"`. Không gửi hoặc `null` = không nhắc. |
+
+:::caution
+`reminder.timezone` và `add_to_os_reminder` đã bị **bỏ** ở v4.0.0. Gửi lại hai field đó bị từ chối `400 VALIDATION_ERROR` (field lạ).
+:::
 
 :::caution
 Nếu người dùng nhập ngày **âm lịch** và biết năm, **client phải đổi sang dương lịch** rồi gửi vào `death_date` (`death_calendar` vẫn là `lunar` để nhớ lịch đã nhập).
@@ -47,8 +54,7 @@ Nếu người dùng nhập ngày **âm lịch** và biết năm, **client phả
   "death_calendar": "lunar",
   "death_date": "2015-03-04",
   "note": "Nhớ ơn cha",
-  "reminder": { "days_before": 3, "time": "07:30" },
-  "add_to_os_reminder": true
+  "reminder": { "days_before": 3, "time": "07:00" }
 }
 ```
 
@@ -74,20 +80,44 @@ Thêm trả `201`, sửa trả `200`, cùng một dạng `data`:
 | `death_date` | string \| null | Có khi biết năm. |
 | `death_day`, `death_month`, `death_leap_month` | int/bool \| null | Có khi không biết năm. |
 | `note` | string \| null | |
-| `photo_url` | null | Chưa có ảnh (đang hoãn): luôn `null`. |
-| `reminder` | object \| null | `{days_before, time, timezone}`. |
-| `add_to_os_reminder` | bool | |
+| `photo_url` | string \| null | URL đọc ảnh **có chữ ký, sống 15 phút** (`memorial.photo_url_ttl`); `null` khi mục chưa có ảnh. Hết hạn hoặc 403 thì `GET` lại mục để lấy URL mới. |
+| `reminder` | object \| null | `{days_before, time}`. Dòng ghi trước v4.0.0 có thể mang giá trị ngoài bốn lựa chọn hiện tại (vd. `14` ngày, `07:30`); hiển thị đúng giá trị nhận được. |
 | `created_at`, `updated_at` | string | UTC, RFC 3339. |
+
+Response **không** có `next_reminder_at`/`next_anniversary_date`: đó là kế hoạch nhắc nội bộ của server.
 
 `GET /v1/memorials` trả `data.items` (toàn bộ mục, không phân trang), mới thêm trước. Chưa có mục nào thì `items: []`.
 
 `DELETE` là xoá cứng và trả `{"success": true}` (không có `data`). Gọi lại sau khi xoá trả `404`.
 
+## Ảnh của mục
+
+Hai route ảnh cũng cần đăng nhập và chỉ chủ sở hữu mục dùng được.
+
+### Tải lên hoặc thay ảnh — `PUT /v1/memorials/{id}/photo`
+
+- `Content-Type: multipart/form-data`, đúng một part tên `photo`.
+- Chỉ nhận **JPEG, PNG, WebP**, tối đa **5 MB** (`memorial.photo_max_bytes`). Server đọc loại từ chính bytes, không tin `Content-Type` của part, và lưu bản đã chuẩn hoá thành JPEG.
+- Ảnh cũ (nếu có) chỉ bị xoá sau khi ảnh mới đã lưu xong.
+- Mục không tồn tại hoặc của người khác trả `404 MEMORIAL_NOT_FOUND` **trước khi đọc body**, nên không dò được id bằng kích thước upload.
+- Response `200` là `Memorial` đầy đủ với `photo_url` mới.
+
+| Lỗi | Khi nào |
+| --- | --- |
+| `413 PHOTO_TOO_LARGE` | Ảnh (hoặc body) vượt 5 MB. Ảnh cũ không đổi. |
+| `415 PHOTO_UNSUPPORTED_TYPE` | Bytes không phải JPEG/PNG/WebP. Ảnh cũ không đổi. |
+| `400 VALIDATION_ERROR` | Thiếu part `photo`, body rỗng hoặc không phải multipart. |
+| `404 MEMORIAL_NOT_FOUND` | Id không tồn tại hoặc thuộc người khác. |
+
+### Gỡ ảnh — `DELETE /v1/memorials/{id}/photo`
+
+Idempotent: mục chưa có ảnh vẫn trả `200` với `Memorial` không đổi (`photo_url: null`). Object bị xoá khỏi storage; lỗi khi xoá object không làm request thất bại.
+
 ## Lỗi
 
 | HTTP | code | Khi nào |
 | --- | --- | --- |
-| 400 | `VALIDATION_ERROR` | Field sai (xem `details.field`, vd. `reminder.time`), body sai JSON, field lạ, sai Content-Type. |
+| 400 | `VALIDATION_ERROR` | Field sai (xem `details.field`, vd. `reminder.days_before`, `reminder.time`), body sai JSON, field lạ (kể cả `add_to_os_reminder`, `reminder.timezone`), sai Content-Type. |
 | 401 | `UNAUTHORIZED` | Thiếu token, token sai/hết hạn, hoặc gửi refresh token thay cho access token. |
 | 404 | `MEMORIAL_NOT_FOUND` | Id không tồn tại, không phải số nguyên dương, **hoặc thuộc người khác**. Cả ba trả đúng một phản hồi để không lộ id nào tồn tại. |
 | 409 | `MEMORIAL_LIMIT_REACHED` | Đã đủ 100 mục. |

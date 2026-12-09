@@ -13,10 +13,13 @@ import (
 // Plain data: no json/db tag. AvatarObject is a storage object KEY, never a URL —
 // the readable address is a signed URL minted per response (ProfileView).
 type Profile struct {
-	UserID           int64
-	Email            string
-	EmailVerified    bool
-	PhoneNumber      string
+	UserID        int64
+	Email         string
+	EmailVerified bool
+	PhoneNumber   string
+	// Timezone is the account's IANA zone (users.timezone, NOT NULL). It is
+	// always present, defaulting to Asia/Ho_Chi_Minh.
+	Timezone         string
 	FullName         *string
 	DharmaName       *string
 	OrdinationTemple *TempleRef
@@ -57,11 +60,14 @@ type ProfilePatch struct {
 	FullName           OptionalString
 	DharmaName         OptionalString
 	OrdinationTempleID OptionalString
+	// Timezone is never cleared: Set with a nil Value is rejected by the use
+	// case (AC33), unlike the optional text fields above.
+	Timezone OptionalString
 }
 
 // IsEmpty reports whether the patch changes nothing (body `{}`, AC13).
 func (p ProfilePatch) IsEmpty() bool {
-	return !p.FullName.Set && !p.DharmaName.Set && !p.OrdinationTempleID.Set
+	return !p.FullName.Set && !p.DharmaName.Set && !p.OrdinationTempleID.Set && !p.Timezone.Set
 }
 
 // AvatarUploadRequest is what a client claims about the file it is about to

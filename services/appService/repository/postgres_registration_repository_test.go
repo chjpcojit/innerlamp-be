@@ -129,7 +129,9 @@ func applyMigration(t *testing.T, db database.Database) {
 		"0036_temple_announcements.sql",             // temple_announcements/issuing bodies + users.receive_temple_announcements
 		"0037_auth_email_identity.sql",              // otp_codes/otp_send_limits/pending_registration keyed by email
 		"0038_login_attempts_email.sql",             // login_attempts keyed by email (login v2 Phase 1)
+		"0039_calendar_events_is_major.sql",         // calendar_events.is_major: postgres_calendar_event_repository.go selects it
 		"0040_lamps_recipient_optional.sql",         // lamps.recipient nullable (lamp v2.0)
+		"0041_memorial_reminders.sql",               // users.timezone + memorials.next_* (memorial v4.0)
 	} {
 		sqlBytes, err := os.ReadFile("../../../migrations/" + file)
 		require.NoError(t, err)

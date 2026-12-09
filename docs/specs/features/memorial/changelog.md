@@ -4,6 +4,17 @@ Tracks version history for `requirements.md`, `design.md`, `flow.md`, and `tasks
 All four files share one changelog since they change together as one spec unit. Newest version
 first.
 
+## v4.4 (2026-12-08)
+
+Phase 7–9 đã implement và spec được đồng bộ theo code; Phase 10 vẫn mở.
+
+- `requirements.md`: status Phase 7–9 đã implement 2026-12-08 — vector AC46 (`death-date-conversion.json`), contract `openapi.yaml` v4.0.0, migration `0041`, planner/`ReplanUser`, profile `timezone` + replan hook; US-MEM-05 ảnh (Phase 6) đã implement, bỏ banner hoãn và marker bucket GCS; US-MEM-06 đổi heading; US-MEM-07 vẫn Phase 10 chưa làm; Pending chỉ còn Phase 10.
+- `design.md`: status Phase 6–9 đã implement; `PlanFunc = func(m *Memorial, loc *time.Location)` ở 4 chỗ — `ReplanUser` chọn từng dòng rồi mới dựng được `m` trước khi plan (code đã dùng chữ ký này); known gaps chỉ còn notification/Phase 10, hạ tầng và orphan GCS; bỏ dòng `openapi.yaml` còn thiếu mô tả cờ nhuận (contract v4.0.0 đã có).
+- `flow.md`: status Phase 7–9 đã implement; các lời gọi `plan(m, loc)`; flow ảnh Phase 6 đã implement.
+- `tasks.md`: status Phase 7–9 đã implement 2026-12-08; Phase 10 còn `[ ]`.
+- Reason: review Đạo Sư (BLOCK vòng 1) và code Phase 7–9 đã vào worktree ngày 2026-12-08. Phase 10 chưa làm vì feature notification chưa có spec (ADR-0001).
+- Follow-ups outside this folder: feature notification (`docs/specs/features/notification/`), hạ tầng Cloud Scheduler/Cloud Run Job, dọn object GCS mồ côi.
+
 ## v4.3 (2026-11-16)
 
 - Phase 6 (ảnh sổ giỗ) implemented: `MemorialPhotoStore` + GCS adapter, `SetPhoto`/`RemovePhoto`, `SetPhotoKey`/`Delete ... RETURNING`, two routes `PUT|DELETE /v1/memorials/{id}/photo`, config `photo_max_bytes|photo_url_ttl|photo_bucket|photo_prefix`, OpenAPI 3.1.0 (2 path mới, `photo_url` không còn "luôn null").

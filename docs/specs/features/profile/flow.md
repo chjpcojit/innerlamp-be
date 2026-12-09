@@ -1,15 +1,15 @@
 # Flow — profile
 
-Version: 1.5
-Last updated: 2026-10-11
-Status: implemented — mirror 1:1 của `design.md` v1.4 (không đổi bước nào so với v1.0).
+Version: 1.6
+Last updated: 2026-12-08
+Status: implemented (P-1…P-7 của v1.5); **v1.6 thêm Step P-5b (replan khi có `timezone`) — đã implement 2026-12-08**; mirror 1:1 của `design.md` v1.6.
 Module: `profile`
 
 > See `changelog.md` in this folder for the version history of this spec.
 
 ## Sequence — Đọc và sửa hồ sơ (GET / PATCH /v1/users/me)
 
-Vẽ lại Step P-1 → P-7 của `design.md`.
+Vẽ lại Step P-1 → P-7 của `design.md` (gồm P-5b từ v1.6).
 
 ```mermaid
 sequenceDiagram
@@ -20,6 +20,8 @@ sequenceDiagram
     participant H as ProfileHandler<br/>(delivery/http)
     participant U as ProfileUsecase
     participant R as ProfileRepository
+    participant RP as MemorialReminderReplanner<br/>(memorial)
+    participant MR as MemorialRepository<br/>(memorial)
     participant S as AvatarStorage
     participant DB as Postgres
 
@@ -39,9 +41,9 @@ sequenceDiagram
     opt PATCH
         H->>H: DecodeJSONBodyStrict (email/phone_number → field lạ)
         H->>U: Update(ctx, userID, patch)
-        U->>U: trim + NFC full_name (null/blank/quá dài → lỗi), trim + NFC dharma_name, đếm ký tự, blank/null → xoá
+        U->>U: trim + NFC full_name (null/blank/quá dài → lỗi), trim + NFC dharma_name, đếm ký tự, blank/null → xoá, timezone: từ chối null/""/"Local", LoadLocation phải thành công
         alt không hợp lệ hoặc có field lạ
-            U--xC: 400 INVALID_FULL_NAME / INVALID_DHARMA_NAME / VALIDATION_ERROR + details.field
+            U--xC: 400 INVALID_FULL_NAME / INVALID_DHARMA_NAME / VALIDATION_ERROR + details.field (timezone: "timezone")
         end
         opt patch có ordination_temple_id khác rỗng
             U->>R: TempleExists(id)
@@ -51,12 +53,20 @@ sequenceDiagram
             end
         end
         U->>R: Update(userID, patch)
-        R->>DB: UPDATE users SET (chỉ cột có trong patch), updated_at WHERE id
+        R->>DB: UPDATE users SET (chỉ cột có trong patch, gồm timezone), updated_at WHERE id
         Note over R,DB: một câu UPDATE, nguyên tử, lần ghi sau thắng
+        opt patch có timezone (Step P-5b, luôn chạy kể cả giá trị không đổi)
+            U->>RP: ReplanUser(ctx, userID)
+            RP->>MR: ReplanUser — một tx đọc users.timezone FOR SHARE, chọn mọi mục có nhắc FOR UPDATE
+            MR->>DB: UPDATE memorials SET next_reminder_at, next_anniversary_date
+            alt replan lỗi
+                RP--xC: 500 INTERNAL_ERROR (timezone đã lưu, plan cũ giữ nguyên)
+            end
+        end
     end
 
     H->>R: Get(userID)
-    R->>DB: SELECT users LEFT JOIN temples WHERE users.id
+    R->>DB: SELECT users.*, users.timezone FROM users LEFT JOIN temples WHERE users.id
     alt tài khoản không còn
         R--xC: 401 UNAUTHORIZED
     end
@@ -64,7 +74,7 @@ sequenceDiagram
     opt có avatar_object
         H->>S: SignRead(key, 15 phút)
     end
-    H-->>C: 200 Profile (key vắng mặt khi chưa có giá trị)
+    H-->>C: 200 Profile (timezone luôn có; key khác vắng mặt khi chưa có giá trị)
 ```
 
 ## Sequence — Xin quyền upload avatar (POST /v1/users/me/avatar/upload-url)

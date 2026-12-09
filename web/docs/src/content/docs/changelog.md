@@ -5,6 +5,15 @@ description: Lịch sử thay đổi của API.
 
 ## v1 (hiện tại)
 
+**Cập nhật 2026-12-08 — nhắc giỗ v4.0.0: múi giờ tài khoản, server tự tính kỳ giỗ (`openapi.yaml` 4.0.0):**
+
+Thay đổi **không tương thích ngược** (MAJOR) cho client đang gửi `reminder.timezone`/`add_to_os_reminder` hoặc tự tính ngày giỗ để nhắc.
+
+- `reminder` chỉ còn `{days_before, time}`: `days_before` ∈ `0`, `1`, `3`, `7`; `time` ∈ `06:00`, `07:00`, `12:00`, `19:00`. `reminder.timezone` và `add_to_os_reminder` bị **bỏ** — gửi lại là `400 VALIDATION_ERROR` (field lạ).
+- Server tự quy đổi âm/dương, tính kỳ giỗ kế tiếp và lưu kế hoạch nhắc. Response `Memorial` **không** có `next_reminder_at`/`next_anniversary_date` (nội bộ của server).
+- Múi giờ thuộc **tài khoản**: `timezone` trên `GET/PATCH /v1/users/me`, luôn có, mặc định `Asia/Ho_Chi_Minh`. `PATCH` từ chối `null`/rỗng/toàn khoảng trắng/`"Local"`/tên không phải IANA bằng `400 VALIDATION_ERROR` (`details.field = "timezone"`). Tính lại kế hoạch lỗi trả `500 INTERNAL_ERROR` sau khi `timezone` đã lưu.
+- Xem [Sổ giỗ chạp](/guides/catalogues/memorials/) và [Hồ sơ cá nhân](/guides/catalogues/profile/).
+
 **Cập nhật 2026-10-27 — Thắp đèn: người nhận không bắt buộc, `is_mine` trong vườn đèn (`openapi.yaml` 3.0.0):**
 
 Thay đổi **không tương thích ngược** (MAJOR) cho client đang đọc `recipient` của `/v1/lamps` như chuỗi luôn có giá trị.

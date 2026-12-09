@@ -484,6 +484,21 @@ func newE2EServer(t *testing.T) (baseURL string, client *http.Client) {
 	return newE2EServerWithConfig(t, nil)
 }
 
+// newE2EServerWithDB is newE2EServer that also returns a handle to the test
+// Postgres, for assertions on state the API does not expose (reminder plans).
+func newE2EServerWithDB(t *testing.T) (baseURL string, client *http.Client, db database.Database) {
+	t.Helper()
+	requireE2E(t)
+
+	dbHost, dbPort, cleanupDB := startPostgres(t)
+	t.Cleanup(cleanupDB)
+
+	url, cleanupSrv := startServer(t, dbHost, dbPort, nil)
+	t.Cleanup(cleanupSrv)
+
+	return url, &http.Client{Timeout: 5 * time.Second}, openDB(t, dbHost, dbPort)
+}
+
 // newE2EServerWithConfig is newE2EServer with some config keys replaced —
 // see configOverrides. Unknown blocks/keys fail the test rather than being
 // silently added, so a renamed config field cannot turn an override into a

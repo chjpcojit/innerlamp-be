@@ -15,7 +15,7 @@ import (
 // name joined in. Explicit columns, never SELECT *.
 const profileSelect = `
 	u.id, u.email, u.email_verified_at IS NOT NULL, u.phone_number, u.full_name, u.dharma_name,
-	u.ordination_temple_id, t.name, u.avatar_object`
+	u.ordination_temple_id, t.name, u.avatar_object, u.timezone`
 
 type profileRepository struct {
 	db database.Database
@@ -35,7 +35,7 @@ func scanProfile(row rowScanner) (*domain.Profile, error) {
 		avatar             sql.NullString
 	)
 	if err := row.Scan(&p.UserID, &p.Email, &p.EmailVerified, &p.PhoneNumber, &fullName, &dharmaName,
-		&templeID, &templeNm, &avatar); err != nil {
+		&templeID, &templeNm, &avatar, &p.Timezone); err != nil {
 		return nil, err
 	}
 	if fullName.Valid {
@@ -92,12 +92,20 @@ func (r *profileRepository) Update(ctx context.Context, userID int64, patch doma
 	add("full_name", patch.FullName)
 	add("dharma_name", patch.DharmaName)
 	add("ordination_temple_id", patch.OrdinationTempleID)
+	// timezone is NOT NULL: it is written only with a value, never cleared.
+	if patch.Timezone.Set {
+		if patch.Timezone.Value == nil {
+			return nil, fmt.Errorf("update profile %d: timezone cannot be cleared", userID)
+		}
+		args = append(args, *patch.Timezone.Value)
+		sets = append(sets, fmt.Sprintf("timezone = $%d", len(args)))
+	}
 
 	row := r.db.QueryRow(ctx, `
 		WITH u AS (
 			UPDATE users SET `+strings.Join(sets, ", ")+`
 			WHERE id = $1
-			RETURNING id, email, email_verified_at, phone_number, full_name, dharma_name, ordination_temple_id, avatar_object
+			RETURNING id, email, email_verified_at, phone_number, full_name, dharma_name, ordination_temple_id, avatar_object, timezone
 		)
 		SELECT`+profileSelect+`
 		FROM u LEFT JOIN temples t ON t.id = u.ordination_temple_id`, args...)

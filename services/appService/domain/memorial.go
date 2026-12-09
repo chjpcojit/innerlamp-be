@@ -48,16 +48,30 @@ const (
 	DeathCalendarLunar DeathCalendar = "lunar"
 )
 
-// Reminder is the reminder setting the app turns into a local notification.
-// The server never fires it.
+// Reminder is when the server reminds the user of an anniversary. The moment
+// itself is computed in the account time zone (users.timezone, v4.0) and stored
+// as Plan; the app no longer schedules it.
 type Reminder struct {
-	// DaysBefore is how many days before the anniversary to remind, 0..30.
+	// DaysBefore is how many days before the anniversary to remind.
 	DaysBefore int
-	// Time is the wall-clock time "HH:mm" in Timezone.
+	// Time is the wall-clock time "HH:mm" in the account time zone.
 	Time string
-	// Timezone is an IANA zone name.
-	Timezone string
 }
+
+// ReminderLeadChoices is the allowed lead set (AC9). It is a subset of the
+// schema's 0..30 range because older rows may hold any value from 0 to 30;
+// only new writes are checked against these choices.
+var ReminderLeadChoices = []int{0, 1, 3, 7}
+
+// ReminderTimeChoices is the allowed reminder time set (AC9).
+var ReminderTimeChoices = []string{"06:00", "07:00", "12:00", "19:00"}
+
+// PlanFunc computes m's reminder plan in loc. The repository calls it inside the
+// transaction, after reading the account time zone under the users row lock, so
+// the plan is based on the same zone the write commits with. m is passed in so
+// the same function type also serves ReplanUser, which plans rows the caller has
+// not seen yet. A nil plan means "no reminder" (AC35).
+type PlanFunc func(m *Memorial, loc *time.Location) (*ReminderPlan, error)
 
 // Memorial is one person in a user's death-anniversary book. It maps the
 // memorials table.
@@ -93,9 +107,10 @@ type Memorial struct {
 
 	// Reminder is nil when the user set no reminder.
 	Reminder *Reminder
-	// AddToOSReminder records the user's intent to mirror the reminder into the
-	// OS reminders. It is not the real state on any device.
-	AddToOSReminder bool
+	// Plan is the derived next reminder, nil while there is none (no reminder,
+	// or a pre-v4.0 row the job's step J-2 has not planned yet). Read-only: the
+	// API never returns it (AC17b).
+	Plan *ReminderPlan
 
 	CreatedAt time.Time
 	UpdatedAt time.Time
@@ -117,8 +132,7 @@ type MemorialInput struct {
 
 	Note *string
 
-	Reminder        *ReminderInput
-	AddToOSReminder bool
+	Reminder *ReminderInput
 }
 
 // ReminderInput is the raw reminder object. DaysBefore is a pointer so a
@@ -126,8 +140,6 @@ type MemorialInput struct {
 type ReminderInput struct {
 	DaysBefore *int
 	Time       string
-	// Timezone is optional; the use case defaults it.
-	Timezone string
 }
 
 var (
@@ -179,7 +191,9 @@ type MemorialRepository interface {
 	// Create inserts m (ID, CreatedAt and UpdatedAt are ignored and filled in)
 	// unless the user already owns max memorials, atomically — concurrent calls
 	// for one user can never exceed max. Returns ErrMemorialLimitReached then.
-	Create(ctx context.Context, m *Memorial, max int) (*Memorial, error)
+	// The account time zone is read under the users row lock and plan is called
+	// before the insert, in the same transaction (AC34, AC35).
+	Create(ctx context.Context, m *Memorial, max int, plan PlanFunc) (*Memorial, error)
 
 	// ListByUser returns the user's memorials by created_at DESC, id DESC.
 	ListByUser(ctx context.Context, userID int64) ([]Memorial, error)
@@ -188,9 +202,15 @@ type MemorialRepository interface {
 	FindByIDAndUser(ctx context.Context, id, userID int64) (*Memorial, error)
 
 	// Update replaces the editable fields of m (looked up by m.ID and m.UserID),
-	// refreshes UpdatedAt and returns the stored row, or ErrMemorialNotFound.
-	// It never touches the owner, created_at or the photo.
-	Update(ctx context.Context, m *Memorial) (*Memorial, error)
+	// re-plans the reminder in one transaction, refreshes UpdatedAt and returns
+	// the stored row, or ErrMemorialNotFound. It never touches the owner,
+	// created_at or the photo.
+	Update(ctx context.Context, m *Memorial, plan PlanFunc) (*Memorial, error)
+
+	// ReplanUser recomputes next_* for every one of the user's memorials that
+	// has a reminder, in one transaction, after reading the account time zone
+	// (AC37). A failure rolls the whole batch back.
+	ReplanUser(ctx context.Context, userID int64, plan PlanFunc) error
 
 	// Delete removes the memorial and returns its photo object key (nil when
 	// there was no photo), or ErrMemorialNotFound.

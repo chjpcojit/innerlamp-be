@@ -70,19 +70,18 @@ func TestMemorialUsecase_Create_Validation(t *testing.T) {
 		{"reminder days_before negative", func(in *domain.MemorialInput) {
 			in.Reminder = &domain.ReminderInput{DaysBefore: intPtr(-1), Time: "07:30"}
 		}, "reminder.days_before"},
+		{"reminder days_before 2 is not a choice", func(in *domain.MemorialInput) {
+			in.Reminder = &domain.ReminderInput{DaysBefore: intPtr(2), Time: "07:00"}
+		}, "reminder.days_before"},
+		{"reminder without time", func(in *domain.MemorialInput) {
+			in.Reminder = &domain.ReminderInput{DaysBefore: intPtr(1)}
+		}, "reminder.time"},
 		{"reminder time 24:00", func(in *domain.MemorialInput) {
 			in.Reminder = &domain.ReminderInput{DaysBefore: intPtr(1), Time: "24:00"}
 		}, "reminder.time"},
-		{"reminder time single-digit hour", func(in *domain.MemorialInput) {
-			in.Reminder = &domain.ReminderInput{DaysBefore: intPtr(1), Time: "7:30"}
+		{"reminder time 07:30 is not a choice", func(in *domain.MemorialInput) {
+			in.Reminder = &domain.ReminderInput{DaysBefore: intPtr(1), Time: "07:30"}
 		}, "reminder.time"},
-		{"reminder timezone unknown", func(in *domain.MemorialInput) {
-			in.Reminder = &domain.ReminderInput{DaysBefore: intPtr(1), Time: "07:30", Timezone: "Mars/Olympus"}
-		}, "reminder.timezone"},
-		{"reminder timezone Local", func(in *domain.MemorialInput) {
-			in.Reminder = &domain.ReminderInput{DaysBefore: intPtr(1), Time: "07:30", Timezone: "Local"}
-		}, "reminder.timezone"},
-		{"OS reminder without reminder", func(in *domain.MemorialInput) { in.AddToOSReminder = true }, "add_to_os_reminder"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -94,7 +93,7 @@ func TestMemorialUsecase_Create_Validation(t *testing.T) {
 
 			assert.Nil(t, got)
 			assertInvalidField(t, err, tt.field)
-			repo.AssertNotCalled(t, "Create", mock.Anything, mock.Anything, mock.Anything)
+			repo.AssertNotCalled(t, "Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
 		})
 	}
 }
@@ -136,7 +135,7 @@ func TestMemorialUsecase_Create_PartialDate(t *testing.T) {
 			}
 
 			var stored *domain.Memorial
-			repo.On("Create", mock.Anything, mock.Anything, 100).Run(func(args mock.Arguments) {
+			repo.On("Create", mock.Anything, mock.Anything, 100, mock.Anything).Run(func(args mock.Arguments) {
 				stored = args.Get(1).(*domain.Memorial)
 			}).Return(&domain.Memorial{ID: 1}, nil)
 
@@ -158,11 +157,10 @@ func TestMemorialUsecase_Create_Success(t *testing.T) {
 	in := validMemorialInput()
 	in.FullName = "  Nguyễn Văn A  "
 	in.Note = strPtr("  nhớ ơn  ")
-	in.Reminder = &domain.ReminderInput{DaysBefore: intPtr(3), Time: "07:30"}
-	in.AddToOSReminder = true
+	in.Reminder = &domain.ReminderInput{DaysBefore: intPtr(3), Time: "07:00"}
 
 	var stored *domain.Memorial
-	repo.On("Create", mock.Anything, mock.Anything, 100).Run(func(args mock.Arguments) {
+	repo.On("Create", mock.Anything, mock.Anything, 100, mock.Anything).Run(func(args mock.Arguments) {
 		stored = args.Get(1).(*domain.Memorial)
 	}).Return(&domain.Memorial{ID: 9, UserID: 7}, nil)
 
@@ -176,9 +174,7 @@ func TestMemorialUsecase_Create_Success(t *testing.T) {
 	assert.Equal(t, "2015-03-04", stored.DeathDate.Format(time.DateOnly))
 	assert.Nil(t, stored.DeathDay)
 	assert.Nil(t, stored.DeathLeapMonth, "year known: partial fields stay nil")
-	assert.Equal(t, domain.Reminder{DaysBefore: 3, Time: "07:30", Timezone: "Asia/Ho_Chi_Minh"}, *stored.Reminder,
-		"timezone defaults to Asia/Ho_Chi_Minh")
-	assert.True(t, stored.AddToOSReminder)
+	assert.Equal(t, domain.Reminder{DaysBefore: 3, Time: "07:00"}, *stored.Reminder)
 }
 
 func TestMemorialUsecase_Create_BlankNoteIsNil(t *testing.T) {
@@ -186,7 +182,7 @@ func TestMemorialUsecase_Create_BlankNoteIsNil(t *testing.T) {
 	in := validMemorialInput()
 	in.Note = strPtr("   ")
 	var stored *domain.Memorial
-	repo.On("Create", mock.Anything, mock.Anything, 100).Run(func(args mock.Arguments) {
+	repo.On("Create", mock.Anything, mock.Anything, 100, mock.Anything).Run(func(args mock.Arguments) {
 		stored = args.Get(1).(*domain.Memorial)
 	}).Return(&domain.Memorial{}, nil)
 
@@ -198,7 +194,7 @@ func TestMemorialUsecase_Create_BlankNoteIsNil(t *testing.T) {
 
 func TestMemorialUsecase_Create_DeathDateTodayIsAllowed(t *testing.T) {
 	repo := new(domain.MockMemorialRepository)
-	repo.On("Create", mock.Anything, mock.Anything, 100).Return(&domain.Memorial{}, nil)
+	repo.On("Create", mock.Anything, mock.Anything, 100, mock.Anything).Return(&domain.Memorial{}, nil)
 	in := validMemorialInput()
 	// 2026-10-07 12:00 UTC: today in Vietnam is 2026-10-07 (19:00 local).
 	in.DeathDate = "2026-10-07"
@@ -210,7 +206,7 @@ func TestMemorialUsecase_Create_DeathDateTodayIsAllowed(t *testing.T) {
 
 func TestMemorialUsecase_Create_TodayFollowsVietnamZone(t *testing.T) {
 	repo := new(domain.MockMemorialRepository)
-	repo.On("Create", mock.Anything, mock.Anything, 100).Return(&domain.Memorial{}, nil)
+	repo.On("Create", mock.Anything, mock.Anything, 100, mock.Anything).Return(&domain.Memorial{}, nil)
 	uc := newMemorialUsecase(repo)
 	// 20:00 UTC on the 7th is 03:00 on the 8th in Vietnam, so the 8th is "today".
 	uc.now = func() time.Time { return time.Date(2026, 10, 7, 20, 0, 0, 0, time.UTC) }
@@ -225,7 +221,7 @@ func TestMemorialUsecase_Create_TodayFollowsVietnamZone(t *testing.T) {
 func TestMemorialUsecase_Create_RepoErrors(t *testing.T) {
 	t.Run("limit reached passes through", func(t *testing.T) {
 		repo := new(domain.MockMemorialRepository)
-		repo.On("Create", mock.Anything, mock.Anything, 100).Return(nil, domain.ErrMemorialLimitReached)
+		repo.On("Create", mock.Anything, mock.Anything, 100, mock.Anything).Return(nil, domain.ErrMemorialLimitReached)
 
 		_, err := newMemorialUsecase(repo).Create(context.Background(), 7, validMemorialInput())
 
@@ -234,7 +230,7 @@ func TestMemorialUsecase_Create_RepoErrors(t *testing.T) {
 	t.Run("infrastructure error is wrapped", func(t *testing.T) {
 		boom := errors.New("db down")
 		repo := new(domain.MockMemorialRepository)
-		repo.On("Create", mock.Anything, mock.Anything, 100).Return(nil, boom)
+		repo.On("Create", mock.Anything, mock.Anything, 100, mock.Anything).Return(nil, boom)
 
 		_, err := newMemorialUsecase(repo).Create(context.Background(), 7, validMemorialInput())
 
@@ -303,12 +299,12 @@ func TestMemorialUsecase_Update(t *testing.T) {
 		_, err := newMemorialUsecase(repo).Update(context.Background(), 7, 5, in)
 
 		assertInvalidField(t, err, "full_name")
-		repo.AssertNotCalled(t, "Update", mock.Anything, mock.Anything)
+		repo.AssertNotCalled(t, "Update", mock.Anything, mock.Anything, mock.Anything)
 	})
 	t.Run("sends id and owner from the arguments", func(t *testing.T) {
 		repo := new(domain.MockMemorialRepository)
 		var sent *domain.Memorial
-		repo.On("Update", mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
+		repo.On("Update", mock.Anything, mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
 			sent = args.Get(1).(*domain.Memorial)
 		}).Return(&domain.Memorial{ID: 5}, nil)
 
@@ -321,7 +317,7 @@ func TestMemorialUsecase_Update(t *testing.T) {
 	})
 	t.Run("not found", func(t *testing.T) {
 		repo := new(domain.MockMemorialRepository)
-		repo.On("Update", mock.Anything, mock.Anything).Return(nil, domain.ErrMemorialNotFound)
+		repo.On("Update", mock.Anything, mock.Anything, mock.Anything).Return(nil, domain.ErrMemorialNotFound)
 
 		_, err := newMemorialUsecase(repo).Update(context.Background(), 8, 5, validMemorialInput())
 
@@ -344,4 +340,110 @@ func TestMemorialUsecase_Delete(t *testing.T) {
 
 		assert.ErrorIs(t, err, domain.ErrMemorialNotFound)
 	})
+}
+
+// TestMemorialUsecase_Create_PassesPlanFunc — AC34: the use case hands the
+// repository a plan closure already bound to the injected clock, and the plan
+// follows the account zone the repository supplies.
+func TestMemorialUsecase_Create_PassesPlanFunc(t *testing.T) {
+	repo := new(domain.MockMemorialRepository)
+	in := validMemorialInput()
+	in.Reminder = &domain.ReminderInput{DaysBefore: intPtr(1), Time: "07:00"}
+
+	var plan domain.PlanFunc
+	repo.On("Create", mock.Anything, mock.Anything, 100, mock.Anything).
+		Run(func(args mock.Arguments) { plan = args.Get(3).(domain.PlanFunc) }).
+		Return(&domain.Memorial{ID: 9}, nil)
+
+	_, err := newMemorialUsecase(repo).Create(context.Background(), 7, in)
+	require.NoError(t, err)
+	require.NotNil(t, plan)
+
+	loc, err := time.LoadLocation("Asia/Ho_Chi_Minh")
+	require.NoError(t, err)
+	m := &domain.Memorial{
+		DeathCalendar: domain.DeathCalendarSolar,
+		DeathDate:     ptrTime(time.Date(2015, 3, 4, 0, 0, 0, 0, time.UTC)),
+		Reminder:      &domain.Reminder{DaysBefore: 1, Time: "07:00"},
+	}
+	got, err := plan(m, loc)
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	// Clock is 2026-10-07 12:00 UTC; next 4 March anniversary is 2027-03-04.
+	assert.Equal(t, "2027-03-04", got.AnniversaryDate.Format("2006-01-02"))
+	assert.True(t, got.At.Equal(time.Date(2027, 3, 3, 7, 0, 0, 0, loc)))
+}
+
+// TestMemorialUsecase_Create_NoReminderHasNoPlan — AC35.
+func TestMemorialUsecase_Create_NoReminderHasNoPlan(t *testing.T) {
+	repo := new(domain.MockMemorialRepository)
+	var plan domain.PlanFunc
+	repo.On("Create", mock.Anything, mock.Anything, 100, mock.Anything).
+		Run(func(args mock.Arguments) { plan = args.Get(3).(domain.PlanFunc) }).
+		Return(&domain.Memorial{}, nil)
+
+	_, err := newMemorialUsecase(repo).Create(context.Background(), 7, validMemorialInput())
+	require.NoError(t, err)
+	require.NotNil(t, plan)
+
+	loc, err := time.LoadLocation("Asia/Ho_Chi_Minh")
+	require.NoError(t, err)
+	got, err := plan(&domain.Memorial{}, loc)
+	require.NoError(t, err)
+	assert.Nil(t, got, "no reminder: no plan")
+}
+
+// TestMemorialUsecase_ReplanUser — AC37, the memorial side of the profile hook.
+func TestMemorialUsecase_ReplanUser(t *testing.T) {
+	t.Run("plans with the injected clock and the rows the repository passes", func(t *testing.T) {
+		repo := new(domain.MockMemorialRepository)
+		var plan domain.PlanFunc
+		repo.On("ReplanUser", mock.Anything, int64(7), mock.Anything).
+			Run(func(args mock.Arguments) { plan = args.Get(2).(domain.PlanFunc) }).
+			Return(nil)
+
+		require.NoError(t, newMemorialUsecase(repo).ReplanUser(context.Background(), 7))
+		require.NotNil(t, plan)
+
+		loc, err := time.LoadLocation("Asia/Ho_Chi_Minh")
+		require.NoError(t, err)
+		m := &domain.Memorial{
+			DeathCalendar: domain.DeathCalendarSolar,
+			DeathDate:     ptrTime(time.Date(2015, 3, 4, 0, 0, 0, 0, time.UTC)),
+			Reminder:      &domain.Reminder{DaysBefore: 0, Time: "06:00"},
+		}
+		got, err := plan(m, loc)
+		require.NoError(t, err)
+		require.NotNil(t, got)
+		assert.Equal(t, "2027-03-04", got.AnniversaryDate.Format("2006-01-02"))
+	})
+
+	t.Run("failure is returned so profile can answer 500", func(t *testing.T) {
+		repo := new(domain.MockMemorialRepository)
+		boom := errors.New("replan failed")
+		repo.On("ReplanUser", mock.Anything, int64(7), mock.Anything).Return(boom)
+
+		err := newMemorialUsecase(repo).ReplanUser(context.Background(), 7)
+
+		require.ErrorIs(t, err, boom)
+	})
+}
+
+func ptrTime(t time.Time) *time.Time { return &t }
+
+// TestMemorialUsecase_Create_EveryReminderChoiceIsAccepted — AC9: all four leads
+// and all four times are valid, pairwise.
+func TestMemorialUsecase_Create_EveryReminderChoiceIsAccepted(t *testing.T) {
+	for _, lead := range domain.ReminderLeadChoices {
+		for _, clock := range domain.ReminderTimeChoices {
+			repo := new(domain.MockMemorialRepository)
+			repo.On("Create", mock.Anything, mock.Anything, 100, mock.Anything).Return(&domain.Memorial{}, nil)
+			in := validMemorialInput()
+			in.Reminder = &domain.ReminderInput{DaysBefore: intPtr(lead), Time: clock}
+
+			_, err := newMemorialUsecase(repo).Create(context.Background(), 7, in)
+
+			require.NoError(t, err, "lead %d at %s", lead, clock)
+		}
+	}
 }

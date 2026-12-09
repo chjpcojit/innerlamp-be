@@ -29,6 +29,7 @@ func newProfileMux(uc *mockProfileUsecase) *http.ServeMux {
 func plainView() *domain.ProfileView {
 	return &domain.ProfileView{Profile: domain.Profile{
 		UserID: 7, Email: "an@example.com", PhoneNumber: "0901234567",
+		Timezone: "Asia/Ho_Chi_Minh",
 	}}
 }
 
@@ -38,6 +39,7 @@ func fullView() *domain.ProfileView {
 	return &domain.ProfileView{
 		Profile: domain.Profile{
 			UserID: 7, Email: "an@example.com", EmailVerified: true, PhoneNumber: "0901234567",
+			Timezone:         "America/Los_Angeles",
 			DharmaName:       &name,
 			OrdinationTemple: &domain.TempleRef{ID: "temple_north_011", Name: "Chùa Bích Động"},
 			AvatarObject:     strp("avatars/7/a.jpg"),
@@ -64,6 +66,7 @@ func TestProfileHandler_Get_FullProfile(t *testing.T) {
 	assert.Equal(t, "an@example.com", data["email"])
 	assert.Equal(t, true, data["email_verified"])
 	assert.Equal(t, "0901234567", data["phone_number"])
+	assert.Equal(t, "America/Los_Angeles", data["timezone"])
 	assert.Equal(t, "Thích Minh An", data["dharma_name"])
 	assert.Equal(t, map[string]any{"id": "temple_north_011", "name": "Chùa Bích Động"}, data["ordination_temple"])
 	assert.Equal(t, "https://storage.example/avatars/7/a.jpg?sig=1", data["avatar_url"])
@@ -84,6 +87,7 @@ func TestProfileHandler_Get_OmitsKeysThatHaveNoValue(t *testing.T) {
 	assert.Equal(t, false, data["email_verified"], "email_verified is always present")
 	assert.Contains(t, data, "email")
 	assert.Contains(t, data, "phone_number")
+	assert.Equal(t, "Asia/Ho_Chi_Minh", data["timezone"], "AC32: timezone is always present, never null")
 }
 
 func TestProfileHandler_Get_NeverExposesInternals(t *testing.T) {
@@ -147,6 +151,11 @@ func TestProfileHandler_Patch_TriState(t *testing.T) {
 			domain.ProfilePatch{DharmaName: str("A"), OrdinationTempleID: str("t1")}},
 		{"name set, temple cleared", `{"dharma_name":"A","ordination_temple_id":null}`,
 			domain.ProfilePatch{DharmaName: str("A"), OrdinationTempleID: null()}},
+		{"timezone", `{"timezone":"America/Los_Angeles"}`, domain.ProfilePatch{Timezone: str("America/Los_Angeles")}},
+		{"timezone null is passed on, the use case rejects it", `{"timezone":null}`, domain.ProfilePatch{Timezone: null()}},
+		{"timezone empty string is passed on, rejected later", `{"timezone":""}`, domain.ProfilePatch{Timezone: str("")}},
+		{"timezone with a name", `{"full_name":"A","timezone":"Asia/Tokyo"}`,
+			domain.ProfilePatch{FullName: str("A"), Timezone: str("Asia/Tokyo")}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -396,4 +405,41 @@ func TestProfileHandler_AvatarRoutes_WithoutClaimsAre401(t *testing.T) {
 			assert.Empty(t, uc.Calls, "AC27: nothing may run without a token")
 		})
 	}
+}
+
+// TestProfileHandler_Patch_TimezoneInvalidIs400 — AC33: every rejected value
+// answers VALIDATION_ERROR naming the field, and nothing is written.
+func TestProfileHandler_Patch_TimezoneInvalidIs400(t *testing.T) {
+	bodies := map[string]string{
+		"null":            `{"timezone":null}`,
+		"empty":           `{"timezone":""}`,
+		"only whitespace": `{"timezone":"   "}`,
+		"Local":           `{"timezone":"Local"}`,
+		"garbage zone":    `{"timezone":"Mars/Olympus"}`,
+	}
+	for name, body := range bodies {
+		t.Run(name, func(t *testing.T) {
+			uc := new(mockProfileUsecase)
+			uc.On("Update", mock.Anything, int64(7), mock.Anything).
+				Return(nil, &domain.ProfileValidationError{Field: "timezone", Message: "timezone must be an IANA zone name"})
+
+			rec := serve(newProfileMux(uc), memorialReq(http.MethodPatch, "/v1/users/me", body, "7"))
+
+			assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+			assert.Equal(t, "VALIDATION_ERROR", errCode(t, rec))
+			assert.Equal(t, "timezone", decode(t, rec)["details"].(map[string]any)["field"])
+		})
+	}
+}
+
+// TestProfileHandler_Patch_ReplanFailureIs500 — AC35: the profile write is
+// committed, the replan failure surfaces as INTERNAL_ERROR.
+func TestProfileHandler_Patch_ReplanFailureIs500(t *testing.T) {
+	uc := new(mockProfileUsecase)
+	uc.On("Update", mock.Anything, int64(7), mock.Anything).Return(nil, errors.New("replan failed"))
+
+	rec := serve(newProfileMux(uc), memorialReq(http.MethodPatch, "/v1/users/me", `{"timezone":"Asia/Tokyo"}`, "7"))
+
+	assert.Equal(t, http.StatusInternalServerError, rec.Code, rec.Body.String())
+	assert.Equal(t, "INTERNAL_ERROR", errCode(t, rec))
 }

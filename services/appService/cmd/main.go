@@ -449,7 +449,7 @@ func main() {
 		avatarOpts = append(avatarOpts, avatarstorage.WithEmulator(cfg.Storage.EmulatorHost))
 	}
 	profileStorage := avatarstorage.NewAvatarStorage(storageClient, cfg.Profile.Bucket, avatarOpts...)
-	profileUsecase := usecase.NewProfileUsecase(profileRepo, profileStorage, cfg.Profile, logger)
+	profileUsecase := usecase.NewProfileUsecase(profileRepo, profileStorage, memorialUsecase, cfg.Profile, logger)
 	profileHandler := deliveryhttp.NewProfileHandler(profileUsecase)
 	profileLimit, err := deliveryhttp.NewUserRateLimit(cfg.Profile.RateLimit.Max, cfg.Profile.RateLimit.Window.Duration(),
 		rlScope("profile:user"))
