@@ -1,8 +1,8 @@
 # Flow — memorial
 
-Version: 4.4
-Last updated: 2026-12-08
-Status: sơ đồ tạo (bản v1) và xoá đã được implement; v4.0 đổi Step C-3 của sơ đồ tạo và thêm sơ đồ Sửa, Báo múi giờ, Job gửi nhắc (contract v4.0.0; Phase 7–9 đã implement 2026-12-08; Phase 10 J-5/J-7 chờ feature notification); sơ đồ tải/thay ảnh (Phase 6) đã implement 2026-11-16.
+Version: 4.5
+Last updated: 2026-12-09
+Status: sơ đồ tạo (bản v1) và xoá đã được implement; v4.0 đổi Step C-3 của sơ đồ tạo và thêm sơ đồ Sửa, Báo múi giờ, Job gửi nhắc (contract v4.0.0; Phase 7–9 đã implement 2026-12-08; Phase 10 J-5/J-7 chờ code notification (spec v1.0 đã có)); sơ đồ tải/thay ảnh (Phase 6) đã implement 2026-11-16.
 Module: `memorial`
 
 > See `changelog.md` in this folder for the version history of this spec.
@@ -201,8 +201,8 @@ sequenceDiagram
             else có dòng
                 R->>U: handle(due) → ShouldDeliver + Next = PlanReminder(notBefore = next_anniversary_date + 1) (Step J-4)
                 opt deliver = true
-                    Note over R,N: ⚠️ Not confirmed: bảng inbox + hàm ghi tx-aware thuộc spec notification chưa có
-                    R->>DB: INSERT INTO inbox (…, idempotency_key = memorial:id:date) ON CONFLICT DO NOTHING RETURNING id (Step J-5)
+                    Note over R,N: spec notification v1.0: bảng notifications + NotificationWriter.InsertTx
+                    R->>DB: INSERT INTO notifications (…, idempotency_key = memorial:id:date) ON CONFLICT DO NOTHING RETURNING id (Step J-5)
                 end
                 R->>DB: UPDATE memorials SET next_reminder_at, next_anniversary_date WHERE id (Step J-6)
                 alt lỗi DB / plan
@@ -214,7 +214,7 @@ sequenceDiagram
             end
         end
         opt created = true (Step J-7)
-            Note over U,N: thuộc feature notification (ADR-0001), ngoài scope feature này, ⚠️ Not confirmed: cổng ReminderPusher
+            Note over U,N: spec notification v1.0: Dispatch adapter, ngoài scope feature này
             U->>N: Push(ctx, notificationID) — mọi token của user, công tắc tài khoản tắt → không push, inbox giữ nguyên
             N-->>U: ok / lỗi (chỉ log id)
         end

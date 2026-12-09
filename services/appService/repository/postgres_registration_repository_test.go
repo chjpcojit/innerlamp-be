@@ -132,6 +132,7 @@ func applyMigration(t *testing.T, db database.Database) {
 		"0039_calendar_events_is_major.sql",         // calendar_events.is_major: postgres_calendar_event_repository.go selects it
 		"0040_lamps_recipient_optional.sql",         // lamps.recipient nullable (lamp v2.0)
 		"0041_memorial_reminders.sql",               // users.timezone + memorials.next_* (memorial v4.0)
+		"0042_notifications.sql",                    // notifications + user_push_tokens (notification v1.2)
 	} {
 		sqlBytes, err := os.ReadFile("../../../migrations/" + file)
 		require.NoError(t, err)

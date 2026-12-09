@@ -30,6 +30,7 @@ import (
 	"chjpcoj.com.innerlamp/pkg/logging/formatter"
 	"chjpcoj.com.innerlamp/pkg/mailer"
 	httpmiddleware "chjpcoj.com.innerlamp/pkg/middleware"
+	_ "chjpcoj.com.innerlamp/pkg/push/fcm" // registers the fcm driver for push.New
 	pkgstorage "chjpcoj.com.innerlamp/pkg/storage"
 	_ "chjpcoj.com.innerlamp/pkg/storage/gcs"
 	"chjpcoj.com.innerlamp/pkg/validation"
@@ -37,7 +38,9 @@ import (
 	"chjpcoj.com.innerlamp/assets"
 	appConfig "chjpcoj.com.innerlamp/services/appService/config"
 	deliveryhttp "chjpcoj.com.innerlamp/services/appService/delivery/http"
+	"chjpcoj.com.innerlamp/services/appService/pushsetup"
 	"chjpcoj.com.innerlamp/services/appService/repository"
+	appSecrets "chjpcoj.com.innerlamp/services/appService/secrets"
 	avatarstorage "chjpcoj.com.innerlamp/services/appService/storage"
 	"chjpcoj.com.innerlamp/services/appService/usecase"
 )
@@ -66,7 +69,7 @@ func main() {
 
 	// SECRETS_PROVIDER=gcp resolves *_secret names from Secret Manager (the
 	// deployed path); unset keeps the dev-only plaintext map in config.dev.yaml.
-	secretGetter, releaseSecrets, err := newSecretGetter(connectCtx, rawConfig)
+	secretGetter, releaseSecrets, err := appSecrets.New(connectCtx, rawConfig)
 	if err != nil {
 		log.Fatalf("failed to build secret resolver for %s: %v", configPath, err)
 	}
@@ -136,6 +139,12 @@ func main() {
 	}
 	if err := cfg.Profile.Validate(); err != nil {
 		log.Fatalf("invalid profile config: %v", err)
+	}
+	if err := cfg.Notification.Validate(); err != nil {
+		log.Fatalf("invalid notification config: %v", err)
+	}
+	if err := cfg.Memorial.Validate(); err != nil {
+		log.Fatalf("invalid memorial config: %v", err)
 	}
 	// The avatar routes sign URLs and copy objects through the storage client below; a
 	// missing block must stop the service now, not at the first avatar.
@@ -430,7 +439,8 @@ func main() {
 	sutraHandler := deliveryhttp.NewSutraHandler(sutraUsecase, imageBase)
 
 	// memorials (sổ giỗ chạp): per-user data, so every route below is wrapped by authMiddleware.
-	memorialRepo := repository.NewMemorialRepository(db)
+	notificationWriter := repository.NewNotificationWriter(db)
+	memorialRepo := repository.NewMemorialRepository(db, notificationWriter)
 	memorialBucket := cfg.Memorial.PhotoBucket
 	if memorialBucket == "" {
 		memorialBucket = cfg.Profile.Bucket
@@ -455,6 +465,36 @@ func main() {
 		rlScope("profile:user"))
 	if err != nil {
 		log.Fatalf("failed to build profile rate limit: %v", err)
+	}
+
+	// notifications (hộp thư + push): the token's user only, one budget per route group
+	// (read / write / token). Push is built once: disabled push is a no-op (one log);
+	// enabled push with missing project/ADC fails startup.
+	// docs/specs/features/notification/.
+	notificationRepo := repository.NewNotificationRepository(db)
+	notificationTokenRepo := repository.NewPushTokenRepository(db)
+	notificationUsecase := usecase.NewNotificationUsecase(notificationRepo, notificationRepo,
+		notificationTokenRepo, cfg.Notification, logger)
+	notificationHandler := deliveryhttp.NewNotificationHandler(notificationUsecase)
+
+	if _, err := pushsetup.Build(connectCtx, cfg.Notification.Push, logger); err != nil {
+		log.Fatalf("%v", err)
+	}
+
+	notificationReadLimit, err := deliveryhttp.NewUserRateLimit(cfg.Notification.RateLimit.Read.Max,
+		cfg.Notification.RateLimit.Read.Window.Duration(), rlScope("notification:read"))
+	if err != nil {
+		log.Fatalf("failed to build notification read rate limit: %v", err)
+	}
+	notificationWriteLimit, err := deliveryhttp.NewUserRateLimit(cfg.Notification.RateLimit.Write.Max,
+		cfg.Notification.RateLimit.Write.Window.Duration(), rlScope("notification:write"))
+	if err != nil {
+		log.Fatalf("failed to build notification write rate limit: %v", err)
+	}
+	notificationTokenLimit, err := deliveryhttp.NewUserRateLimit(cfg.Notification.RateLimit.Token.Max,
+		cfg.Notification.RateLimit.Token.Window.Duration(), rlScope("notification:token"))
+	if err != nil {
+		log.Fatalf("failed to build notification token rate limit: %v", err)
 	}
 
 	// genealogies (gia phả): the owner edits, an invited viewer only reads; every route is
@@ -584,6 +624,9 @@ func main() {
 
 	// profile: five routes under /v1/users/me, each auth → per-account limit → no-store.
 	registerProfileRoutes(mux, authed, profileLimit, noStore, profileHandler)
+	// notifications: eight routes, no-store outermost so 401/429 carry it too.
+	registerNotificationRoutes(mux, authed, noStore,
+		notificationReadLimit, notificationWriteLimit, notificationTokenLimit, notificationHandler)
 	// temple announcements: three routes under /v1/users/me, auth → their own per-account limit.
 	registerTempleAnnouncementRoutes(mux, authed, templeAnnouncementLimit, templeAnnouncementHandler)
 

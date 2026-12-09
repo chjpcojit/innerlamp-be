@@ -19,12 +19,19 @@ const memorialColumns = `id, user_id, full_name, relationship, death_calendar, d
 		to_char(reminder_time, 'HH24:MI'), next_reminder_at, next_anniversary_date, created_at, updated_at`
 
 type memorialRepository struct {
-	db database.Database
+	db      database.Database
+	deleter domain.NotificationDeleter
 }
 
 // NewMemorialRepository returns the Postgres-backed domain.MemorialRepository.
-func NewMemorialRepository(db database.Database) domain.MemorialRepository {
-	return &memorialRepository{db: db}
+// deleter is optional: when supplied, Delete removes the memorial's inbox rows in
+// the same transaction (AC22, BR-MEM-12).
+func NewMemorialRepository(db database.Database, deleters ...domain.NotificationDeleter) domain.MemorialRepository {
+	var deleter domain.NotificationDeleter
+	if len(deleters) > 0 {
+		deleter = deleters[0]
+	}
+	return &memorialRepository{db: db, deleter: deleter}
 }
 
 // Create inserts m unless the user is at max memorials, in one transaction.
@@ -219,17 +226,36 @@ func (r *memorialRepository) ReplanUser(ctx context.Context, userID int64, plan 
 	return nil
 }
 
-// Delete removes the memorial or returns domain.ErrMemorialNotFound.
+// Delete removes the memorial or returns domain.ErrMemorialNotFound. When a
+// notification deleter is wired, the memorial's inbox rows go in the same
+// transaction (AC22: deleting an entry deletes its reminders).
 func (r *memorialRepository) Delete(ctx context.Context, id, userID int64) (*string, error) {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin delete memorial: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
 	var key sql.NullString
-	err := r.db.QueryRow(ctx,
-		`DELETE FROM memorials WHERE id = $1 AND user_id = $2 RETURNING photo_object_key`,
+	err = tx.QueryRowContext(ctx,
+		`SELECT photo_object_key FROM memorials WHERE id = $1 AND user_id = $2 FOR UPDATE`,
 		id, userID).Scan(&key)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, domain.ErrMemorialNotFound
 	}
 	if err != nil {
-		return nil, fmt.Errorf("delete memorial: %w", err)
+		return nil, fmt.Errorf("lock memorial %d: %w", id, err)
+	}
+	if r.deleter != nil {
+		if _, err := r.deleter.DeleteByTargetTx(ctx, tx, userID, "memorial", id); err != nil {
+			return nil, fmt.Errorf("delete memorial %d notifications: %w", id, err)
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM memorials WHERE id = $1 AND user_id = $2`, id, userID); err != nil {
+		return nil, fmt.Errorf("delete memorial %d: %w", id, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit delete memorial %d: %w", id, err)
 	}
 	if key.Valid {
 		return &key.String, nil

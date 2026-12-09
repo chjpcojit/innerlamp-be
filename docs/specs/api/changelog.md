@@ -3,6 +3,51 @@
 Tracks the history of `info.version` in `openapi.yaml` (and its copy under `web/docs/public/`).
 Newest first. Platform specs cite the version they were written against in their `Contract:` header.
 
+## v4.2.0 — 2026-12-09
+
+Thay đổi tương thích ngược (MINOR): thêm một mã lỗi cho `PUT /v1/users/me/push-tokens`.
+
+- `409 PUSH_TOKEN_CONFLICT` (`details.field = "token"`): token đang thuộc tài khoản khác có session còn hoạt động; không đổi chủ sở hữu. Việc chuyển token chỉ xảy ra khi session cũ đã revoke/hết hạn (AC28b).
+- `notification` spec v1.3: làm rõ AC45 — chỉ `UNREGISTERED` hoặc `INVALID_ARGUMENT` **gắn token** mới xoá token; bare 404, payload `INVALID_ARGUMENT`, credential/quota/5xx giữ token.
+
+
+## v4.1.0 — 2026-12-09
+
+**MINOR — thêm 8 operation và các schema cho hộp thông báo + push; không đổi operation hay schema
+hiện có.** Không có thay đổi nào cho `Memorial`: nhắc giỗ Phase 10 là job nội bộ, không thêm route
+và không đổi response memorial (memorial v4.5, AC40–AC45).
+
+- **Notifications** (`docs/specs/features/notification/` v1.2; AC1–AC33):
+  - `GET /v1/notifications` — một tháng lịch trong `users.timezone`, keyset `(created_at, id)`;
+    `limit` mặc định 50, chặn ở 100 (sai → `INVALID_LIMIT`); `cursor` mờ ≤512 ký tự (sai hoặc không
+    khớp tháng → `INVALID_CURSOR`); response `{items, month, has_more, next_cursor}`.
+  - `GET /v1/notifications/unread-count` — `{unread_count}`, `0` không `null`.
+  - `POST /v1/notifications/{id}/read` — `{id, read_at}`, idempotent; id lạ hoặc của người khác cùng
+    `404 NOTIFICATION_NOT_FOUND`.
+  - `POST /v1/notifications/read-all` — `{updated}`, gồm mọi tháng (Q-3).
+  - `GET`/`PATCH /v1/users/me/notification-settings` — `{push_enabled}`, mặc định `true`; PATCH chỉ
+    nhận đúng field đó, sai → `VALIDATION_ERROR` với `details.field = "push_enabled"`.
+  - `PUT`/`DELETE /v1/users/me/push-tokens` — `{token, platform, device_name?}` →
+    `{registered: true}`; `DELETE` nhận `{token}` trong **body** (không bao giờ trong URL) →
+    `{deleted}`. Token gắn với `sid` của access token; đăng xuất không cần field mới.
+- **Schema mới:** `Notification` (`target` là `{type, id}` hoặc `null`; **không** trả
+  `target_type`/`target_id` phẳng, `user_id`, `idempotency_key` hay địa chỉ push),
+  `NotificationTarget`, `NotificationPage`, `UnreadCount`, `MarkReadResponse`, `ReadAllResponse`,
+  `NotificationSettings`, `PushTokenRequest`, `PushTokenResponse`, `PushTokenDeleteRequest`,
+  `PushTokenDeleteResponse` và envelope tương ứng.
+- **Lỗi mới:** `NOTIFICATION_NOT_FOUND` (404, dùng chung cho id không tồn tại, của người khác hoặc
+  không phải số nguyên dương), `INVALID_LIMIT`, `INVALID_CURSOR` (400, `details.field`). Dùng lại
+  `VALIDATION_ERROR`, `UNAUTHORIZED`, `RATE_LIMITED`, `INTERNAL_ERROR`, `PAYLOAD_TOO_LARGE`.
+- **Bảo mật/cache:** cả 8 operation dùng `bearerAuth`; `user_id`/`sid` chỉ lấy từ token. Mọi response
+  (kể cả lỗi) có `Cache-Control: no-store`; ba ngân sách riêng `notification.rate_limit.read`
+  (120/phút), `.write` (60/phút), `.token` (10/phút); vượt → `429 RATE_LIMITED` + `Retry-After`.
+- **Dev note:** `no-store` phải là lớp **ngoài cùng** (đặt trong auth/rate-limit thì `401`/`429`
+  thiếu header, trái AC9); `items` phải marshal `[]` không phải `null`; mốc thời gian RFC 3339 UTC,
+  `target_date` là `YYYY-MM-DD`.
+- **Không đổi:** operation/schema memorial, auth, profile và các route khác; không mở `/v2`.
+- Spec: `docs/specs/features/notification/` v1.2 (chỉ con trỏ contract; AC không đổi).
+- Kiểm: `openapi-spec-validator` pass trên cả hai bản; hai bản byte-identical.
+
 ## v4.0.0 — 2026-12-08
 
 **MAJOR (breaking) cho `Memorial`; thêm field cho `Profile`.** Product chưa phát hành nên bỏ field cũ ngay trên `/v1`,

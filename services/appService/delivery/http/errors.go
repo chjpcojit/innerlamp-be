@@ -197,6 +197,21 @@ func writeDomainError(w http.ResponseWriter, err error) {
 		utils.WriteBusinessError(w, http.StatusNotFound, "DEITY_NOT_FOUND", domain.ErrDeityNotFound.Error(), nil)
 	case errors.Is(err, domain.ErrGalleryImageNotFound):
 		utils.WriteBusinessError(w, http.StatusNotFound, "GALLERY_IMAGE_NOT_FOUND", domain.ErrGalleryImageNotFound.Error(), nil)
+	case errors.Is(err, domain.ErrPushTokenConflict):
+		utils.WriteBusinessError(w, http.StatusConflict, "PUSH_TOKEN_CONFLICT",
+			domain.ErrPushTokenConflict.Error(), map[string]any{"field": "token"})
+	case errors.Is(err, domain.ErrInvalidPushToken):
+		field := "token"
+		if bad, ok := errors.AsType[*domain.PushTokenValidationError](err); ok {
+			field = bad.Field
+		}
+		utils.WriteValidationError(w, "VALIDATION_ERROR", err.Error(), map[string]any{"field": field})
+	case errors.Is(err, domain.ErrInvalidPushSetting):
+		utils.WriteValidationError(w, "VALIDATION_ERROR", err.Error(), map[string]any{"field": "push_enabled"})
+	case errors.Is(err, domain.ErrMissingSession):
+		WriteAuthError(w, nil, err)
+	case errors.Is(err, domain.ErrNotificationNotFound):
+		utils.WriteBusinessError(w, http.StatusNotFound, "NOTIFICATION_NOT_FOUND", domain.ErrNotificationNotFound.Error(), nil)
 	case errors.Is(err, domain.ErrMemorialNotFound):
 		utils.WriteBusinessError(w, http.StatusNotFound, "MEMORIAL_NOT_FOUND", domain.ErrMemorialNotFound.Error(), nil)
 	case errors.Is(err, domain.ErrMemorialLimitReached):

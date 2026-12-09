@@ -189,6 +189,11 @@ memorial:
   photo_url_ttl: "15m"
   photo_bucket: "innerlamp-avatars-dev"
   photo_prefix: "memorials/"
+  # Job nhắc giỗ chạy mỗi giờ (cmd/memorialreminders): số dòng mỗi lô lập kế hoạch
+  # và số mục tối đa mỗi lượt.
+  reminder:
+    plan_batch: 200
+    max_per_run: 20000
 
 # Đề xuất thêm chùa (route công khai, ghi DB). rate_limit is required: Validate rejects zero.
 # trust_forwarded_for stays false locally; set it true only behind a proxy that appends the real client IP (Cloud Run).
@@ -287,3 +292,20 @@ dev_secrets:
   # Matches --requirepass in docker-compose.yml; local only.
   appservice-redis-password: "innerlamp-dev-redis"
   appservice-jwt-secret-key: "innerlamp-dev-secret-key-please-rotate-32c"
+
+# Hộp thư thông báo + push (docs/specs/features/notification). Push tắt ở dev:
+# app khởi động với no-op sender, không đọc credential Firebase. Bật thì cần
+# project_id thật và ADC có scope firebase.messaging.
+notification:
+  page_size: 50
+  max_page_size: 100
+  max_tokens_per_user: 10
+  rate_limit:
+    read:  { max: 120, window: "1m" }
+    write: { max: 60,  window: "1m" }
+    token: { max: 10,  window: "1m" }
+  push:
+    enabled: false
+    provider: "fcm"
+    project_id: ""
+    timeout: "5s"

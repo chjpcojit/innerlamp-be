@@ -5,6 +5,12 @@ description: Lịch sử thay đổi của API.
 
 ## v1 (hiện tại)
 
+**Cập nhật 2026-12-09 — hợp đồng 4.2.0: lỗi 409 khi đăng ký push token đang thuộc tài khoản khác:**
+
+- `PUT /v1/users/me/push-tokens`: token đang thuộc tài khoản khác **có session còn hoạt động** trả `409 PUSH_TOKEN_CONFLICT` (`details.field = "token"`), không đổi chủ sở hữu. Chỉ sau khi session cũ bị đăng xuất/hết hạn thì đăng ký lại mới chuyển token (AC28b).
+- Không đổi route hay field nào khác; các client cũ vẫn chạy.
+
+
 **Cập nhật 2026-12-08 — nhắc giỗ v4.0.0: múi giờ tài khoản, server tự tính kỳ giỗ (`openapi.yaml` 4.0.0):**
 
 Thay đổi **không tương thích ngược** (MAJOR) cho client đang gửi `reminder.timezone`/`add_to_os_reminder` hoặc tự tính ngày giỗ để nhắc.
