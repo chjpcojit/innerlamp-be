@@ -1,15 +1,15 @@
 # Design — memorial
 
-Version: 4.2
-Last updated: 2026-10-14
-Status: v1 (5 route CRUD, Step C-1..C-4 bản v1 và D-1/D-2/D-4) đã implement và kiểm chứng 2026-10-07. **v4.0 (chưa implement):** contract nhắc mới, kế hoạch nhắc dẫn xuất (Step C-3 mở rộng, flow Sửa, flow Báo múi giờ) và job gửi nhắc hằng giờ (flow J-1..J-8). Phần ảnh/GCS (Phase 6) **đã implement 2026-11-16**: bucket `innerlamp-avatars-dev`, prefix `memorials/`, signed URL 15 phút. Marker mở: bucket GCS (Step P-2), feature notification chưa có spec (Step J-5, J-7).
+Version: 4.4
+Last updated: 2026-12-08
+Status: v1 (5 route CRUD, Step C-1..C-4 bản v1 và D-1/D-2/D-4) đã implement và kiểm chứng 2026-10-07. **Phase 6 (ảnh/GCS) đã implement 2026-11-16** (bucket `innerlamp-avatars-dev`, prefix `memorials/`, signed URL 15 phút). **Phase 7–9 đã implement 2026-12-08:** vector AC46, contract `openapi.yaml` v4.0.0 + migration `0041`, planner/`ReplanUser` (AC34–AC39), profile `timezone` + replan hook (AC37). **Phase 10 (job gửi nhắc) chưa làm — chặn bởi feature notification (ADR-0001).**
 Module: `memorial`
 
 > See `changelog.md` in this folder for the version history of this spec.
 
 ## Overview
 
-Bảy route `/v1/memorials/*` (5 route CRUD đã làm; hai route ảnh ⏸ Phase 6) đều **user-scoped**, bọc `authMiddleware.AuthenticateFunc` (`RequireTokenType: "access"`); `user_id` lấy từ context do middleware gắn (`pkg/jwt/context`), không bao giờ từ request. Feature chạm đủ bốn layer của `services/appService` (`domain` → `usecase` → `repository` / `delivery/http`, nối dây ở `cmd/main.go`) và sở hữu migration `0018_memorials.sql`.
+Bảy route `/v1/memorials/*` (5 route CRUD + 2 route ảnh, đã làm) đều **user-scoped**, bọc `authMiddleware.AuthenticateFunc` (`RequireTokenType: "access"`); `user_id` lấy từ context do middleware gắn (`pkg/jwt/context`), không bao giờ từ request. Feature chạm đủ bốn layer của `services/appService` (`domain` → `usecase` → `repository` / `delivery/http`, nối dây ở `cmd/main.go`) và sở hữu migration `0018_memorials.sql`.
 
 **v4.0 (ADR-0002) thêm phần nhắc từ server:**
 
@@ -18,7 +18,7 @@ Bảy route `/v1/memorials/*` (5 route CRUD đã làm; hai route ảnh ⏸ Phase
 - Một binary riêng `cmd/memorialreminders` chạy như **Cloud Run Job** do **Cloud Scheduler** gọi mỗi giờ (phút 0): lập kế hoạch cho mục chưa có kế hoạch, rồi nhận từng mục đến hạn bằng `FOR UPDATE SKIP LOCKED`, ghi lời nhắc vào inbox với idempotency key (`memorial_id`, `next_anniversary_date`), cuộn kế hoạch, commit, rồi mới gửi push.
 - **Inbox, push token, `pkg/push`/`pkg/push/fcm` thuộc feature notification (ADR-0001)** — chưa có spec. Memorial chỉ định nghĩa những gì nó cần từ feature đó (mục "Phụ thuộc feature notification" bên dưới).
 
-Cho tới Phase 6, memorial không import `pkg/storage` và `photo_url` luôn `null`; cột `photo_object_key` có sẵn (NULL).
+Từ Phase 6, memorial import `pkg/storage` và trả `photo_url`; cột `photo_object_key` có sẵn (NULL khi chưa có ảnh).
 
 ## Layers & components
 
@@ -28,23 +28,23 @@ Cho tới Phase 6, memorial không import `pkg/storage` và `photo_url` luôn `n
 | Domain / Reminder choices (v4.0) | `domain/memorial.go` | Tập hợp hợp lệ khi **ghi**: `ReminderLeadChoices = {0,1,3,7}`, `ReminderTimeChoices = {"06:00","07:00","12:00","19:00"}` (AC9). Đọc/lập kế hoạch chấp nhận mọi giá trị DB cho phép (AC17a). |
 | Domain / Schedule (v4.0) | `services/appService/domain/memorial_schedule.go` | Hàm thuần, không I/O, nhận `now` và `*time.Location` làm tham số: `AnniversaryKey(m) (calendar, day, month)` (mục âm có năm: `lunarcal.SolarToLunar(death_date)`; cờ nhuận bị bỏ qua — BR-MEM-05); `NextAnniversary(key, fromDate) (date, error)` — ngày dương đầu tiên ≥ `fromDate` (BR-MEM-05…07, dùng `lunarcal.LunarToSolar`/`DaysInLunarMonth`); `PlanReminder(m, loc, now, notBefore) (ReminderPlan, error)` — kỳ giỗ đầu tiên ≥ max(hôm nay theo `loc`, `notBefore`) mà thời điểm nhắc (kỳ giỗ − lead, lúc `time`, theo `loc`) **không trước** `now`, nếu không thì kỳ sau (BR-MEM-11); `ShouldDeliver(plan, loc, now) bool` — BR-MEM-13; `DaysLeft(plan, loc, now) int`. `ReminderPlan{At time.Time (UTC), AnniversaryDate time.Time (date)}`. |
 | Domain / Errors | `domain/memorial.go` | `ErrMemorialNotFound`, `ErrMemorialLimitReached`, `ErrPhotoTooLarge`, `ErrPhotoUnsupportedType`. `ErrMemorialInvalid` + `*MemorialValidationError{Field, Message}` — handler đọc `Field` để trả `400 VALIDATION_ERROR` kèm `details.field`. |
-| Domain / Repository interface | `domain/memorial.go` | `MemorialRepository`: `Create(ctx, m, max, plan PlanFunc)` (khoá `users`, đọc `timezone`, đếm, gọi `plan`, chèn — một tx), `ListByUser`, `FindByIDAndUser`, `Update(ctx, m, plan PlanFunc)` (v4.0: một tx đọc `timezone` + UPDATE), `Delete`, **v4.0** `ReplanUser(ctx, userID, plan PlanFunc)`. `PlanFunc = func(loc *time.Location) (*ReminderPlan, error)` — usecase dựng closure (đã gắn `now`), repository gọi nó bên trong tx sau khi đọc múi giờ dưới khoá (cùng kiểu closure `TokenIssuer` của onboarding). ⏸ Phase 6: `Delete` trả `photo_object_key`, thêm `SetPhotoKey`. |
+| Domain / Repository interface | `domain/memorial.go` | `MemorialRepository`: `Create(ctx, m, max, plan PlanFunc)` (khoá `users`, đọc `timezone`, đếm, gọi `plan`, chèn — một tx), `ListByUser`, `FindByIDAndUser`, `Update(ctx, m, plan PlanFunc)` (v4.0: một tx đọc `timezone` + UPDATE), `Delete(ctx, id, userID) (*string, error)` (trả photo object key), `SetPhotoKey(ctx, id, userID, key *string) (*string, error)`, **v4.0** `ReplanUser(ctx, userID, plan PlanFunc)`. `PlanFunc = func(m *Memorial, loc *time.Location) (*ReminderPlan, error)` — usecase dựng closure (đã gắn `now`); repository gọi nó bên trong tx sau khi đọc múi giờ dưới khoá (cùng kiểu closure `TokenIssuer` của onboarding). `m` là memorial đang xử lý: `ReplanUser` chọn từng dòng rồi mới dựng được `m`, nên plan phải nhận cả `m` lẫn `loc` (code đã dùng chữ ký này). |
 | Domain / Reminder job ports (v4.0) | `domain/memorial_reminder.go` | `MemorialReminderStore`: `PlanUnplanned(ctx, limit, plan func(m, loc) (*ReminderPlan, error)) (n int, err error)`; `ProcessNextDue(ctx, now, exclude []int64, handle DueHandler) (DueResult, error)` — một tx cho một mục (Step J-3..J-6). `DueReminder{Memorial, Location}`; `DueHandler` trả quyết định thuần (`Deliver bool`, `Notice *MemorialReminderNotice`, `Next *ReminderPlan`). `MemorialReminderNotice{UserID, MemorialID, AnniversaryDate, Relationship, DaysLeft, IdempotencyKey}` — không có tên. `ReminderPusher.Push(ctx, notificationID) error` — cổng do feature notification hiện thực (Step J-7). |
 | Domain / Replanner port (v4.0) | `domain/memorial_reminder.go` | `MemorialReminderReplanner.ReplanUser(ctx, userID) error` — để `ProfileUsecase` gọi khi nhận `timezone` mà không import usecase memorial. |
 | Domain / Mock | `domain/mock_memorial_repository.go`, **v4.0** `domain/mock_memorial_reminder_store.go`, `domain/mock_reminder_pusher.go` | Mock viết tay cho test usecase. |
-| Usecase / CRUD | `services/appService/usecase/memorial_usecase.go` | `Create`, `List`, `Get`, `Update`, `Delete`; **v4.0** validation AC9 (tập lựa chọn), bỏ nhánh `timezone`/`add_to_os_reminder`; dựng `PlanFunc` từ `domain.PlanReminder` với `now` từ clock tiêm vào (`func() time.Time`, để test); `ReplanUser` (hiện thực `MemorialReminderReplanner`). ⏸ Phase 6: `SetPhoto`, `RemovePhoto`. |
+| Usecase / CRUD | `services/appService/usecase/memorial_usecase.go` | `Create`, `List`, `Get`, `Update`, `Delete`; **v4.0** validation AC9 (tập lựa chọn), bỏ nhánh `timezone`/`add_to_os_reminder`; dựng `PlanFunc` từ `domain.PlanReminder` với `now` từ clock tiêm vào (`func() time.Time`, để test); `ReplanUser` (hiện thực `MemorialReminderReplanner`); `SetPhoto`, `RemovePhoto` (Phase 6). |
 | Usecase / Reminder job (v4.0) | `services/appService/usecase/memorial_reminder_usecase.go` | `MemorialReminderJob.Run(ctx, now) (RunStats, error)`: Step J-2 → vòng J-3..J-7, gom thống kê, giới hạn `MaxPerRun`; `handle` gọi `ShouldDeliver`, dựng `MemorialReminderNotice` (copy push theo §3.1.1, `DaysLeft` lúc gửi), `PlanReminder(..., notBefore = next_anniversary_date + 1 ngày)`. Không log tên/ghi chú. |
-| Repository / CRUD | `services/appService/repository/postgres_memorial_repository.go` | SQL bảng `memorials`; `Create`/`Update`/`ReplanUser` mỗi cái một tx đọc `users.timezone` dưới khoá (`FOR UPDATE` ở Create, `FOR SHARE` ở Update/ReplanUser); `time.LoadLocation` trên giá trị đọc được; mọi `WHERE` có `user_id`; `NULL` ↔ `nil`; map `reminder_*`, `next_*`. |
+| Repository / CRUD | `services/appService/repository/postgres_memorial_repository.go` | SQL bảng `memorials`; `Create`/`Update`/`ReplanUser` mỗi cái một tx đọc `users.timezone` dưới khoá (`FOR UPDATE` ở Create, `FOR SHARE` ở Update/ReplanUser); `time.LoadLocation` trên giá trị đọc được; mọi `WHERE` có `user_id`; `NULL` ↔ `nil`; map `reminder_*`, `next_*`; `Delete` trả `photo_object_key`, `SetPhotoKey` cập nhật riêng cột ảnh. |
 | Repository / Reminder store (v4.0) | `services/appService/repository/postgres_memorial_reminder_store.go` | Hiện thực `MemorialReminderStore`: claim `FOR UPDATE OF m SKIP LOCKED`, ghi notification **trong cùng tx** qua hàm ghi tx-aware của repository notification (cùng package `repository`; ⚠️ chờ spec notification), `UPDATE memorials SET next_*`. |
-| Delivery / Handler | `services/appService/delivery/http/memorial_handler.go` | `Create`, `List`, `Get`, `Update`, `Delete`; **v4.0** DTO `reminderRequest/Response{days_before, time}`, bỏ `timezone`, bỏ `add_to_os_reminder` (strict decoder tự từ chối field cũ — AC12). ⏸ Phase 6: `UploadPhoto`, `DeletePhoto`. |
-| Delivery / Error map | `delivery/http/errors.go` | `ErrMemorialNotFound` → 404; `ErrMemorialLimitReached` → 409; ⏸ Phase 6: 413/415. Không mã lỗi mới ở v4.0. |
-| Profile hook (v4.0, thuộc `profile`) | `usecase/profile_usecase.go`, `delivery/http/profile_handler.go` | Field `timezone` trên `PATCH /v1/users/me` (validate `time.LoadLocation`, từ chối `""`/`Local`), lưu `users.timezone`, rồi gọi `MemorialReminderReplanner.ReplanUser` (Step T-1..T-3). **Spec `profile` phải ghi phần này** — follow-up, không sửa ở đây. |
+| Delivery / Handler | `services/appService/delivery/http/memorial_handler.go` | `Create`, `List`, `Get`, `Update`, `Delete`, `UploadPhoto`, `DeletePhoto` (Phase 6); **v4.0** DTO `reminderRequest/Response{days_before, time}`, bỏ `timezone`, bỏ `add_to_os_reminder` (strict decoder tự từ chối field cũ — AC12). |
+| Delivery / Error map | `delivery/http/errors.go` | `ErrMemorialNotFound` → 404; `ErrMemorialLimitReached` → 409; 413/415 cho route ảnh. Không mã lỗi mới ở v4.0. |
+| Profile hook (v4.0, thuộc `profile`) | `usecase/profile_usecase.go`, `delivery/http/profile_handler.go` | Field `timezone` trên `PATCH /v1/users/me` (validate `time.LoadLocation`, từ chối `""`/`Local`), lưu `users.timezone`, rồi gọi `MemorialReminderReplanner.ReplanUser` (Step T-1..T-3). **Spec `profile` v1.6 đã ghi phần này (AC32–AC36); code Phase 8 đã implement 2026-12-08 — hook đã nối.** |
 | Job entry point (v4.0) | `services/appService/cmd/memorialreminders/main.go` | Binary chạy một lần rồi thoát (Cloud Run Job `memorial-reminders`): nạp config + secrets như `cmd/main.go`, `Connect` DB fail-fast, dựng repo/usecase/pusher, `Run(ctx, time.Now())`, ghi log/metric, exit 0; exit ≠ 0 chỉ khi không dựng được dependency hoặc mất DB giữa chừng. Import `time/tzdata` (như `cmd/main.go`). Không mở HTTP. |
-| Config | `services/appService/config/config.go`, `config.dev.yaml` | `MemorialConfig{MaxPerUser (100)}`; **v4.0** `MemorialConfig.Reminder{PlanBatch (200), MaxPerRun (20000)}` — số 0 bị `Validate` từ chối. ⏸ Phase 6: `PhotoMaxBytes`, `PhotoURLTTL`, `PhotoBucket`, `PhotoPrefix`. |
+| Config | `services/appService/config/config.go`, `config.dev.yaml` | `MemorialConfig{MaxPerUser (100), PhotoMaxBytes (5242880), PhotoURLTTL (15m), PhotoBucket, PhotoPrefix ("memorials/")}`; **v4.0** `MemorialConfig.Reminder{PlanBatch (200), MaxPerRun (20000)}` — số 0 bị `Validate` từ chối. |
 | Metrics (v4.0) | job | `memorial_reminders_{claimed,sent,skipped_late,already_sent,failed}_total` mỗi lượt + `memorial_reminders_overdue_1h` (số mục `next_reminder_at < now − 1h` lúc kết thúc) — log có cấu trúc trước; `pkg/metrics` khi có exporter. |
-| Wiring | `services/appService/cmd/main.go` | Dựng repo → usecase → handler; 5 route CRUD, mỗi route bọc `authMiddleware.AuthenticateFunc`. **v4.0:** tiêm clock vào `MemorialUsecase` và tiêm `memorialUsecase` (port `MemorialReminderReplanner`) vào `ProfileUsecase`. ⏸ Phase 6: storage client + 2 route ảnh. |
-| Migration | `migrations/0018_memorials.sql` (v1), **v4.0** `migrations/0037_memorial_reminders.sql` (số kế tiếp lúc implement) | Xem "Schema" bên dưới. |
-| API spec | `docs/specs/api/openapi.yaml` (+ `web/docs/public/openapi.yaml`) | 5 route; **v4.0** schema `reminder` thu hẹp, bỏ `timezone`/`add_to_os_reminder`, tăng major `info.version`; `timezone` trên `/v1/users/me` (cùng follow-up `profile`). |
+| Wiring | `services/appService/cmd/main.go` | Dựng repo → usecase → handler; 5 route CRUD, mỗi route bọc `authMiddleware.AuthenticateFunc`. **v4.0:** tiêm clock vào `MemorialUsecase` và tiêm `memorialUsecase` (port `MemorialReminderReplanner`) vào `ProfileUsecase`. **Phase 6:** dựng storage client + 2 route ảnh. |
+| Migration | `migrations/0018_memorials.sql` (v1), **v4.0** `migrations/0041_memorial_reminders.sql` (số kế tiếp lúc implement) | Xem "Schema" bên dưới. |
+| API spec | `docs/specs/api/openapi.yaml` (+ `web/docs/public/openapi.yaml`) | 5 route; **v4.0** schema `reminder` thu hẹp, bỏ `timezone`/`add_to_os_reminder`, `info.version` 4.0.0; `timezone` trên `/v1/users/me` (spec `profile` v1.6 đã ghi, contract v4.0.0 đã có). |
 | DB spec | `docs/specs/db/erd.mmd`, `erd.svg` | **v4.0** `users.timezone`, `memorials.next_*`, bỏ 2 cột. |
 | Product vectors | `domain/lunarcal/memorial_vectors_test.go` (BR-MEM-03, 04, 10); **v4.0** `domain/memorial_schedule_vectors_test.go` (BR-MEM-05…07, 11, 13) | Đọc `docs/product/memorial/rules/*.json` từ repo (đường dẫn tương đối lên gốc repo, không chép). `death-date-conversion.json` → `SolarToLunar`/`LunarToSolar`. `next-anniversary.json` → chỉ so `expected.next_date` với `NextAnniversary(key, today)` (bỏ qua `days_left`, `ordinal` — việc client). `reminder-moment.json` → `cases` so `anniversary_date` + `reminder_at` (so instant, không so chuỗi offset) với `PlanReminder(…, notBefore = today)`; `delivery_cases` so `ShouldDeliver`. Lệch vector = code sai hoặc vector cần sinh lại qua `ba-writer`; không sửa tay JSON. |
 
@@ -78,7 +78,7 @@ CHECK chk_memorials_plan_needs_reminder: next_reminder_at IS NULL OR reminder_da
 INDEX idx_memorials_next_reminder ON memorials (next_reminder_at) WHERE next_reminder_at IS NOT NULL
 ```
 
-`users`: thêm `timezone VARCHAR(64) NOT NULL DEFAULT 'Asia/Ho_Chi_Minh'` (AC38). Migration `0037` idempotent (`ADD COLUMN IF NOT EXISTS`, `DROP CONSTRAINT IF EXISTS`, `DROP COLUMN IF EXISTS`), thứ tự: thêm cột `users.timezone` → thêm `next_*` → drop `chk_memorials_os_needs_reminder`, `chk_memorials_reminder_all_or_none` → drop `reminder_timezone`, `add_to_os_reminder` → tạo lại CHECK all-or-none 2 cột + 2 CHECK kế hoạch + index. **Không backfill bằng SQL** (cần `lunarcal`): mọi dòng có nhắc bắt đầu với `next_* = NULL` và được Step J-2 lập kế hoạch ở lượt job đầu tiên (AC39). Không có CHECK "có nhắc ⇒ có kế hoạch" vì chính trạng thái chuyển tiếp này.
+`users`: thêm `timezone VARCHAR(64) NOT NULL DEFAULT 'Asia/Ho_Chi_Minh'` (AC38). Migration `0041` idempotent (`ADD COLUMN IF NOT EXISTS`, `DROP CONSTRAINT IF EXISTS`, `DROP COLUMN IF EXISTS`), thứ tự: thêm cột `users.timezone` → thêm `next_*` → drop `chk_memorials_os_needs_reminder`, `chk_memorials_reminder_all_or_none` → drop `reminder_timezone`, `add_to_os_reminder` → tạo lại CHECK all-or-none 2 cột + 2 CHECK kế hoạch + index. **Không backfill bằng SQL** (cần `lunarcal`): mọi dòng có nhắc bắt đầu với `next_* = NULL` và được Step J-2 lập kế hoạch ở lượt job đầu tiên (AC39). Không có CHECK "có nhắc ⇒ có kế hoạch" vì chính trạng thái chuyển tiếp này.
 
 Ràng buộc "không ở tương lai" và tập lựa chọn nhắc **không** đặt ở DB; chỉ usecase kiểm.
 
@@ -107,7 +107,7 @@ GET /v1/memorials/{id}   (tương tự GET /v1/memorials)
             └─ MemorialUsecase.Get(ctx, userID, id)
                  ├─ MemorialRepository.FindByIDAndUser → SELECT … WHERE id=$1 AND user_id=$2
                  │     └─ sql.ErrNoRows → ErrMemorialNotFound (404, giống "của người khác")
-                 └─ MemorialPhotoStore.SignedURL (⏸ Phase 6, chỉ khi có photo_object_key)
+                 └─ MemorialPhotoStore.SignedURL (Phase 6, khi có photo_object_key)
 ```
 
 ## Step-by-step Flow — Thêm người vào sổ giỗ (POST /v1/memorials)
@@ -135,7 +135,7 @@ Step C-3 — Khoá user, đọc múi giờ, kiểm trần, lập kế hoạch, c
     b. SELECT timezone FROM users WHERE id=$1 FOR UPDATE   (tuần tự hoá các Create của cùng user; v4.0 đọc thêm timezone dưới cùng khoá — đổi múi giờ song song phải chờ)
     c. SELECT count(*) FROM memorials WHERE user_id=$1
     d. nếu count >= 100 → ROLLBACK, ErrMemorialLimitReached
-    e. (v4.0) nếu có reminder: time.LoadLocation(timezone) → plan(loc) → ReminderPlan{At, AnniversaryDate} (AC34); không có reminder → next_* = NULL (AC35)
+    e. (v4.0) nếu có reminder: time.LoadLocation(timezone) → plan(m, loc) → ReminderPlan{At, AnniversaryDate} (AC34); không có reminder → next_* = NULL (AC35)
     f. INSERT INTO memorials (..., next_reminder_at, next_anniversary_date) RETURNING id, created_at, updated_at
     g. COMMIT
     - Success → Memorial đã có id
@@ -172,7 +172,7 @@ Step U-3 — Đọc múi giờ, lập kế hoạch, ghi (this module, MỘT tran
 - Call: MemorialRepository.Update(ctx, m, plan)
     a. BEGIN
     b. SELECT timezone FROM users WHERE id=$userID FOR SHARE   (chặn đổi múi giờ song song tới khi commit)
-    c. nếu có reminder: LoadLocation → plan(loc) (AC34, kể cả "thời điểm kỳ này đã qua → kỳ sau"); không có → next_* = NULL (AC35)
+    c. nếu có reminder: LoadLocation → plan(m, loc) (AC34, kể cả "thời điểm kỳ này đã qua → kỳ sau"); không có → next_* = NULL (AC35)
     d. UPDATE memorials SET full_name…, reminder_days_before, reminder_time, next_reminder_at, next_anniversary_date, updated_at=now() WHERE id=$1 AND user_id=$2 RETURNING …
     e. COMMIT
     - Success → Memorial mới
@@ -207,7 +207,7 @@ Step T-3 — Lập lại kế hoạch mọi mục có nhắc (this module, MỘT
     a. BEGIN
     b. SELECT timezone FROM users WHERE id=$1 FOR SHARE
     c. SELECT … FROM memorials WHERE user_id=$1 AND reminder_days_before IS NOT NULL FOR UPDATE   (≤ 100 dòng)
-    d. mỗi dòng: plan(loc) → UPDATE memorials SET next_reminder_at, next_anniversary_date WHERE id=$
+    d. mỗi dòng: plan(m, loc) → UPDATE memorials SET next_reminder_at, next_anniversary_date WHERE id=$
     e. COMMIT
     - Success → profile trả 200 như spec profile
     - Failure → ROLLBACK (kế hoạch cũ giữ nguyên, timezone mới đã lưu) → 500 INTERNAL_ERROR; client gửi lại cùng timezone (sau lỗi, hoặc lần đăng nhập sau) sẽ chạy lại T-3. Log userID, không log gì khác.
@@ -277,7 +277,7 @@ Step J-8 — Kết thúc lượt chạy (job)
 
 ## Step-by-step Flow — Tải/thay ảnh (PUT /v1/memorials/{id}/photo)
 
-> ⏸ **HOÃN (Phase 6) — chặn bởi GCS.** Giữ nguyên để làm tiếp; chưa implement flow này.
+> **Đã implement 2026-11-16 (Phase 6).** Flow giữ nguyên để tra cứu.
 
 ```
 Step P-1 — Xác thực + kiểm quyền sở hữu TRƯỚC khi đọc body (this module)
@@ -337,12 +337,12 @@ Step D-1 — Xác thực (middleware)
 Step D-2 — Xoá dòng (this module)
 - Trigger: sau D-1
 - Pre-condition: {id} là số dương (không thì 404)
-- Call: MemorialRepository.Delete(id, userID) — DELETE FROM memorials WHERE id=$1 AND user_id=$2 (v1: kiểm RowsAffected; ⏸ Phase 6 đổi sang RETURNING photo_object_key). Kế hoạch nhắc (next_*) mất cùng dòng; nếu job đang giữ khoá dòng (J-3..J-6) thì DELETE chờ job commit (AC36).
+- Call: MemorialRepository.Delete(id, userID) — DELETE FROM memorials WHERE id=$1 AND user_id=$2 (kiểm RowsAffected và RETURNING photo_object_key). Kế hoạch nhắc (next_*) mất cùng dòng; nếu job đang giữ khoá dòng (J-3..J-6) thì DELETE chờ job commit (AC36).
     - Success → xoá được 1 dòng
     - Failure (0 dòng: không tồn tại/của người khác/đã xoá) → 404 MEMORIAL_NOT_FOUND (AC24)
     - Failure (lỗi DB) → 500, không xoá gì
 
-Step D-3 — Xoá ảnh (this module → GCS, best-effort) — ⏸ HOÃN tới Phase 6; v1 bỏ qua bước này (`photo_object_key` luôn NULL)
+Step D-3 — Xoá ảnh (this module → GCS, best-effort) — đã implement 2026-11-16 (Phase 6)
 - Trigger: sau D-2 AND key khác NULL
 - Pre-condition: dòng đã mất
 - Call: MemorialPhotoStore.Delete(key)
@@ -358,13 +358,9 @@ Step D-4 — Trả response
 
 ## Known gaps carried by this feature
 
-- **Feature notification chưa có spec/code** (ADR-0001): Phase 10 bị chặn ở J-5/J-7. Phase 8–9 (contract, kế hoạch, J-2) làm được trước; khi đó các mục đến hạn chỉ tích lại (`overdue_1h` tăng) — **không deploy job trước khi Phase 10 xong**.
-- **Spec `profile` chưa có `timezone`**: AC37 cần nó; follow-up cho spec `profile` (không sửa ở đây).
+- **Feature notification chưa có spec/code** (ADR-0001): Phase 10 bị chặn ở J-5/J-7. Phase 8–9 đã xong 2026-12-08; các mục đến hạn sẽ chỉ tích lại (`overdue_1h` tăng) — **không deploy job trước khi Phase 10 xong**.
 - **Hạ tầng** (Cloud Scheduler job, Cloud Run Job `memorial-reminders`, service account, quyền FCM) nằm ngoài repo — ADR-0002 Follow-ups.
 - Clock: lượt job dùng một `now` cho cả lượt; lượt kéo dài vài phút vẫn đúng vì mục đến hạn trong lúc chạy sẽ được lượt sau lấy (≤ 1 giờ, NFR-MEM-04).
 - Khoảng hở nhỏ đã chấp nhận: lời nhắc của một mục đang được job xử lý đúng lúc user xoá/tắt nhắc vẫn có thể vào inbox (tx của job commit trước) — mọi lượt sau đó không gửi nữa.
-- ⏸ Phase 6: chưa có storage client cho memorial; khi chưa có bucket thật, dev có thể chạy với fake store.
-- 5 route v1 đã được bọc `authMiddleware.AuthenticateFunc` và E2E (`e2e/memorial_e2e_test.go`) chứng minh cả 5 trả 401 khi thiếu token, token rác hoặc refresh token. Hai route ảnh (Phase 6) phải được thêm vào đúng bài kiểm tra này.
-- `docs/specs/db/erd.svg` phải sinh lại bằng `mmdc` sau migration `0037` (repo chưa có script).
+- 7 route (5 CRUD + 2 ảnh) đã được bọc `authMiddleware.AuthenticateFunc`; E2E (`e2e/memorial_e2e_test.go`) chứng minh cả 7 trả 401 khi thiếu token, token rác hoặc refresh token.
 - Chưa có cơ chế dọn object GCS mồ côi.
-- `openapi.yaml` chưa mô tả contract v4.0 (Phase 8) và chưa nói cờ nhuận khôi phục từ `death_date` (Phase 7).

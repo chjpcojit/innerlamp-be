@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: InnerLamp API
-  version: 3.1.0
+  version: 4.0.0
   description: |
     API của hai service: **appService** (client: đăng ký/đăng nhập bằng email, quên mật khẩu, hồ sơ cá nhân và ảnh đại diện, attestation thiết bị, danh mục chùa, Phật/Bồ tát và bài viết Phật pháp)
     và **backofficeService** (admin: `/v1/admin/*`). Chọn server tương ứng ở ô Servers.
@@ -72,6 +72,7 @@ tags:
       Sổ giỗ chạp của người dùng đã đăng nhập. Dữ liệu riêng tư: mọi endpoint cần `Authorization: Bearer <access_token>` và chỉ chủ sở hữu đọc, sửa, xoá được.
       Chủ sở hữu luôn là `user_id` trong token, không có endpoint nào nhận user id từ client.
       `photo_url` là URL ký 15 phút khi mục có ảnh, `null` khi chưa có.
+      Nhắc giỗ do server lập kế hoạch và gửi (ADR-0002); API **không** trả thời điểm nhắc hay kỳ giỗ kế tiếp.
   - name: Lamps
     description: |
       Thắp đèn và vườn đèn. Cả hai endpoint cần `Authorization: Bearer <access_token>`: khách chưa đăng nhập không thắp và không xem được.
@@ -1254,7 +1255,7 @@ paths:
         Trả hồ sơ của người dùng trong token. `data` là **Profile**.
 
         Field chưa có giá trị (`full_name` (tài khoản cũ), `dharma_name`, `ordination_temple`, `avatar_url`, `avatar_url_expires_at`) **vắng mặt** trong `data`,
-        không phải `null` và không phải chuỗi rỗng. `email`, `email_verified`, `phone_number` luôn có.
+        không phải `null` và không phải chuỗi rỗng. `email`, `email_verified`, `phone_number`, `timezone` luôn có; `timezone` mặc định `Asia/Ho_Chi_Minh`.
         `email_verified` là `true` khi tài khoản đã xác minh email (mọi tài khoản đăng ký bằng mã qua email; chỉ tài khoản dev tạo trước đó mới `false`). `phone_number` trả đầy đủ cho chính chủ.
 
         `avatar_url` là địa chỉ đọc **có chữ ký, sống 15 phút** (`profile.avatar_read_url_ttl`), kèm `avatar_url_expires_at`.
@@ -1273,6 +1274,7 @@ paths:
                   email: an@example.com
                   email_verified: true
                   phone_number: '0901234567'
+                  timezone: Asia/Ho_Chi_Minh
                   full_name: Nguyễn Văn An
                   dharma_name: Thích Minh An
                   ordination_temple: { id: temple_north_011, name: Chùa Bích Động }
@@ -1291,7 +1293,7 @@ paths:
     patch:
       tags: [Profile]
       operationId: profileUpdate
-      summary: Sửa pháp danh và chùa quy y
+      summary: Sửa hồ sơ của tôi
       description: |
         Cập nhật **từng phần**. Chỉ gửi các field muốn đổi:
 
@@ -1300,6 +1302,7 @@ paths:
         | `full_name` | string | Họ và tên. Cắt khoảng trắng đầu cuối, chuẩn hoá NFC, tối đa 300 **ký tự** (`profile.full_name_max_chars`). **Không xoá được**: `null`, chuỗi rỗng hoặc toàn khoảng trắng, hoặc quá dài, trả `400 INVALID_FULL_NAME`. |
         | `dharma_name` | string \| null | Pháp danh. Cắt khoảng trắng đầu cuối, tối đa 255 **ký tự** (không phải byte; chữ có dấu tính một ký tự; `profile.dharma_name_max_chars`). `null`, chuỗi rỗng hoặc toàn khoảng trắng = **xoá**. Quá dài: `400 INVALID_DHARMA_NAME`. |
         | `ordination_temple_id` | string \| null | Id chùa lấy từ `GET /v1/temples/options` (hoặc `GET /v1/temples`). `null`, chuỗi rỗng hoặc toàn khoảng trắng = **xoá**. Id không có trong danh sách chùa: `400 INVALID_TEMPLE`. |
+        | `timezone` | string | Tên múi giờ IANA của tài khoản. Cắt khoảng trắng; **không xoá được**: `null`, rỗng, toàn khoảng trắng, `"Local"` hoặc tên IANA không hợp lệ trả `400 VALIDATION_ERROR` với `details.field = "timezone"`. Lưu xong thì server tính lại kế hoạch nhắc của mọi mục có nhắc; lỗi tính lại trả `500` nhưng `timezone` đã lưu vẫn giữ (gửi lại cùng giá trị sẽ tính lại). |
 
         **Vắng mặt = giữ nguyên.** Gửi `{}` là hợp lệ và trả hồ sơ không đổi. Tất cả hoặc không gì: một field sai thì không field nào của request được lưu.
 
@@ -1307,6 +1310,8 @@ paths:
         bị từ chối **cả request** với `400 VALIDATION_ERROR`. Ảnh đại diện đi qua các endpoint `avatar` bên dưới.
 
         Hai thiết bị sửa cùng lúc: lần ghi đến sau thắng, không có kiểm tra phiên bản.
+
+        **`timezone` và nhắc giỗ.** Mỗi lần body có `timezone` (kể cả trùng giá trị đang lưu), sau khi `UPDATE` hồ sơ commit, server tính lại `next_reminder_at`/`next_anniversary_date` của mọi mục có nhắc trong một transaction riêng của `memorial`. Nếu bước tính lại lỗi: trả `500 INTERNAL_ERROR`, `timezone` và các field khác của request **đã lưu**, kế hoạch nhắc cũ giữ nguyên; gửi lại cùng `timezone` sẽ tính lại (idempotent).
       security:
         - bearerAuth: []
       requestBody:
@@ -1332,7 +1337,7 @@ paths:
             `INVALID_FULL_NAME` (`details.field = "full_name"`: null, trống hoặc quá 300 ký tự, cùng mã với đăng ký),
             `INVALID_DHARMA_NAME` (`details.field = "dharma_name"`: quá 255 ký tự, cùng mã với đăng ký),
             `INVALID_TEMPLE` (`details.field = "ordination_temple_id"`: id chùa không tồn tại),
-            hoặc `VALIDATION_ERROR` (body rỗng, sai JSON, có field lạ như `email`/`phone_number`, sai Content-Type).
+            hoặc `VALIDATION_ERROR` (body rỗng, sai JSON, có field lạ như `email`/`phone_number`, sai Content-Type, hoặc `timezone` là `null`/rỗng/`"Local"`/tên IANA không hợp lệ với `details.field = "timezone"`).
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorEnvelope' }
@@ -1349,6 +1354,12 @@ paths:
                     success: false
                     error: { code: INVALID_TEMPLE, message: ordination temple does not exist, type: business }
                     details: { field: ordination_temple_id }
+                invalidTimezone:
+                  summary: 400 VALIDATION_ERROR (timezone)
+                  value:
+                    success: false
+                    error: { code: VALIDATION_ERROR, message: 'timezone: must be a valid IANA zone', type: validation }
+                    details: { field: timezone }
         '401':
           description: '`UNAUTHORIZED`: thiếu token, token sai hoặc hết hạn, hoặc gửi refresh token thay cho access token.'
           content:
@@ -1535,11 +1546,10 @@ paths:
         | `death_date` | string | một trong hai dạng | Ngày mất **dương lịch** `YYYY-MM-DD`, từ `1900-01-01` đến hôm nay (giờ Việt Nam). Dùng khi **biết năm**. Nếu người dùng nhập âm lịch, **client đổi sang dương trước khi gửi**. |
         | `death_day`, `death_month`, `death_leap_month` | int, int, bool | một trong hai dạng | Dùng khi **không biết năm** (khi đó không gửi `death_date`). Ngày và tháng theo `death_calendar`. `solar`: tháng 1–12, ngày hợp lệ của tháng (tháng 2 cho phép 29). `lunar`: tháng 1–12, ngày 1–30, `death_leap_month` cho biết tháng nhuận (mặc định `false`; `solar` không được `true`). |
         | `note` | string | không | Ghi chú, tối đa 1000 ký tự. Rỗng hoặc toàn khoảng trắng được lưu thành `null`. |
-        | `reminder` | object | không | `null` hoặc không gửi = không nhắc. Gồm `days_before` (int 0–30, bắt buộc), `time` (`HH:mm` 24 giờ, bắt buộc), `timezone` (tên IANA, mặc định `Asia/Ho_Chi_Minh`). |
-        | `add_to_os_reminder` | bool | không | Mặc định `false`. `true` chỉ hợp lệ khi có `reminder`. Đây là **ý định** của người dùng; server không ghi vào Reminders/Calendar của máy, app tự làm. |
+        | `reminder` | object | không | `null` hoặc không gửi = tắt nhắc. Chỉ gồm `days_before` (một trong `0`, `1`, `3`, `7`) và `time` (một trong `06:00`, `07:00`, `12:00`, `19:00`). `timezone` và `add_to_os_reminder` đã bị bỏ ở v4.0. |
 
-        Server không tính ngày giỗ hằng năm và không gửi thông báo: app tự quy đổi âm/dương và tự đặt nhắc local.
-        Field lạ (kể cả `id`, `user_id`, `photo_url`, `created_at`) bị từ chối `VALIDATION_ERROR`.
+        Server tự quy đổi âm/dương khi lập kế hoạch nhắc (ADR-0002) nhưng **không** trả kỳ giỗ hay thời điểm nhắc trong API; client vẫn tự quy đổi để hiển thị.
+        Field lạ (kể cả `id`, `user_id`, `photo_url`, `created_at`, và hai field đã bỏ `add_to_os_reminder`, `reminder.timezone`) bị từ chối `VALIDATION_ERROR`.
 
         Mục mới luôn chưa có ảnh (`photo_url: null`).
       security:
@@ -1558,8 +1568,7 @@ paths:
                   death_calendar: lunar
                   death_date: '2015-03-04'
                   note: Nhớ ơn cha
-                  reminder: { days_before: 3, time: '07:30' }
-                  add_to_os_reminder: true
+                  reminder: { days_before: 3, time: '07:00' }
               yearUnknown:
                 summary: Không biết năm, âm lịch, tháng nhuận
                 value:
@@ -1582,22 +1591,21 @@ paths:
                   "id": 12, "full_name": "Nguyễn Văn A", "relationship": "FATHER",
                   "death_date": "2015-03-04", "death_calendar": "lunar", "death_day": null, "death_month": null, "death_leap_month": null,
                   "note": "Nhớ ơn cha", "photo_url": null,
-                  "reminder": { "days_before": 3, "time": "07:30", "timezone": "Asia/Ho_Chi_Minh" },
-                  "add_to_os_reminder": true,
+                  "reminder": { "days_before": 3, "time": "07:00" },
                   "created_at": "2026-10-07T01:02:03Z", "updated_at": "2026-10-07T01:02:03Z"
                 }
                 }
         '400':
           description: |
             `VALIDATION_ERROR`, `details.field` cho biết field sai: `full_name`, `relationship`, `death_calendar`, `death_date`,
-            `death_day`, `death_month`, `death_leap_month`, `note`, `reminder.days_before`, `reminder.time`, `reminder.timezone`,
-            `add_to_os_reminder`; hoặc body sai JSON, field lạ, sai Content-Type.
+            `death_day`, `death_month`, `death_leap_month`, `note`, `reminder.days_before`, `reminder.time`; hoặc body sai JSON,
+            field lạ (kể cả `add_to_os_reminder`, `reminder.timezone`), sai Content-Type.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorEnvelope' }
               example:
                 success: false
-                error: { code: VALIDATION_ERROR, message: 'reminder.time: time must be HH:mm (24h)', type: validation }
+                error: { code: VALIDATION_ERROR, message: 'reminder.time: must be one of 06:00, 07:00, 12:00, 19:00', type: validation }
                 details: { field: reminder.time }
         '401':
           description: '`UNAUTHORIZED`: thiếu token, token sai hoặc hết hạn, hoặc gửi refresh token thay cho access token.'
@@ -1623,7 +1631,7 @@ paths:
       summary: Danh sách sổ giỗ của tôi
       description: |
         Trả **toàn bộ** mục của người dùng đang đăng nhập (tối đa 100, không phân trang), mới thêm trước (`created_at` giảm dần, rồi `id` giảm dần).
-        Không có mục nào thì `items` là `[]`. Server không biết ngày giỗ kế tiếp nên không sắp theo ngày giỗ: app tự sắp nếu cần.
+        Không có mục nào thì `items` là `[]`. API không trả ngày giỗ kế tiếp nên không sắp theo ngày giỗ: app tự tính và sắp nếu cần.
       security:
         - bearerAuth: []
       responses:
@@ -1682,9 +1690,9 @@ paths:
       operationId: memorialsUpdate
       summary: Sửa một mục
       description: |
-        Thay thế toàn bộ các field sửa được của mục. Không đổi chủ sở hữu, `created_at` và ảnh. Chỉ chủ sở hữu sửa được.
+        Thay thế **toàn bộ** các field sửa được của mục (`PUT`, không phải `PATCH`): field tuỳ chọn không gửi bị xoá, và **thiếu `reminder` = tắt nhắc** (kế hoạch nhắc bị xoá). Không đổi chủ sở hữu, `created_at` và ảnh. Chỉ chủ sở hữu sửa được.
 
-        Body (gửi đủ như khi tạo; PUT là thay thế toàn bộ, field tuỳ chọn không gửi sẽ bị xoá):
+        Body:
 
         | Field | Kiểu | Bắt buộc | Ghi chú |
         | --- | --- | --- | --- |
@@ -1694,11 +1702,10 @@ paths:
         | `death_date` | string | một trong hai dạng | Ngày mất **dương lịch** `YYYY-MM-DD`, từ `1900-01-01` đến hôm nay (giờ Việt Nam). Dùng khi **biết năm**. Nếu người dùng nhập âm lịch, **client đổi sang dương trước khi gửi**. |
         | `death_day`, `death_month`, `death_leap_month` | int, int, bool | một trong hai dạng | Dùng khi **không biết năm** (khi đó không gửi `death_date`). Ngày và tháng theo `death_calendar`. `solar`: tháng 1–12, ngày hợp lệ của tháng (tháng 2 cho phép 29). `lunar`: tháng 1–12, ngày 1–30, `death_leap_month` cho biết tháng nhuận (mặc định `false`; `solar` không được `true`). |
         | `note` | string | không | Ghi chú, tối đa 1000 ký tự. Rỗng hoặc toàn khoảng trắng được lưu thành `null`. |
-        | `reminder` | object | không | `null` hoặc không gửi = không nhắc. Gồm `days_before` (int 0–30, bắt buộc), `time` (`HH:mm` 24 giờ, bắt buộc), `timezone` (tên IANA, mặc định `Asia/Ho_Chi_Minh`). |
-        | `add_to_os_reminder` | bool | không | Mặc định `false`. `true` chỉ hợp lệ khi có `reminder`. Đây là **ý định** của người dùng; server không ghi vào Reminders/Calendar của máy, app tự làm. |
+        | `reminder` | object | không | `null` hoặc không gửi = tắt nhắc. Chỉ gồm `days_before` (một trong `0`, `1`, `3`, `7`) và `time` (một trong `06:00`, `07:00`, `12:00`, `19:00`). `timezone` và `add_to_os_reminder` đã bị bỏ ở v4.0. |
 
-        Server không tính ngày giỗ hằng năm và không gửi thông báo: app tự quy đổi âm/dương và tự đặt nhắc local.
-        Field lạ (kể cả `id`, `user_id`, `photo_url`, `created_at`) bị từ chối `VALIDATION_ERROR`.
+        Server tự quy đổi âm/dương khi lập kế hoạch nhắc (ADR-0002) nhưng **không** trả kỳ giỗ hay thời điểm nhắc trong API; client vẫn tự quy đổi để hiển thị.
+        Field lạ (kể cả `id`, `user_id`, `photo_url`, `created_at`, và hai field đã bỏ `add_to_os_reminder`, `reminder.timezone`) bị từ chối `VALIDATION_ERROR`.
       security:
         - bearerAuth: []
       parameters:
@@ -1717,14 +1724,14 @@ paths:
         '400':
           description: |
             `VALIDATION_ERROR`, `details.field` cho biết field sai: `full_name`, `relationship`, `death_calendar`, `death_date`,
-            `death_day`, `death_month`, `death_leap_month`, `note`, `reminder.days_before`, `reminder.time`, `reminder.timezone`,
-            `add_to_os_reminder`; hoặc body sai JSON, field lạ, sai Content-Type.
+            `death_day`, `death_month`, `death_leap_month`, `note`, `reminder.days_before`, `reminder.time`; hoặc body sai JSON,
+            field lạ (kể cả `add_to_os_reminder`, `reminder.timezone`), sai Content-Type.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorEnvelope' }
               example:
                 success: false
-                error: { code: VALIDATION_ERROR, message: 'reminder.time: time must be HH:mm (24h)', type: validation }
+                error: { code: VALIDATION_ERROR, message: 'reminder.time: must be one of 06:00, 07:00, 12:00, 19:00', type: validation }
                 details: { field: reminder.time }
         '401':
           description: '`UNAUTHORIZED`: thiếu token, token sai hoặc hết hạn, hoặc gửi refresh token thay cho access token.'
@@ -4288,7 +4295,6 @@ paths:
           in: path
           required: true
           description: Đường dẫn file tính từ `assets/images/` (có thể chứa `/`).
-          allowReserved: true
           schema: { type: string, example: temples/full/temple_north_011.jpg }
       responses:
         '200':
@@ -7207,27 +7213,34 @@ components:
         death_date: { type: [string, 'null'], format: date, description: 'Ngày mất dương lịch `YYYY-MM-DD` khi biết năm. Không gửi cùng `death_day`/`death_month`/`death_leap_month`.', example: '2015-03-04' }
         death_day: { type: [integer, 'null'], minimum: 1, maximum: 31, description: 'Ngày mất khi không biết năm, theo `death_calendar`.' }
         death_month: { type: [integer, 'null'], minimum: 1, maximum: 12, description: 'Tháng mất khi không biết năm, theo `death_calendar`.' }
-        death_leap_month: { type: [boolean, 'null'], description: 'Tháng nhuận (chỉ `lunar`), khi không biết năm. Mặc định `false`.' }
+        death_leap_month: { type: [boolean, 'null'], description: 'Tháng nhuận (chỉ `lunar`), khi không biết năm. Mặc định `false`; phải `null`/không gửi khi có `death_date`.' }
         note: { type: [string, 'null'], maxLength: 1000, example: Nhớ ơn cha }
-        reminder: { oneOf: [{ $ref: '#/components/schemas/MemorialReminder' }, { type: 'null' }] }
-        add_to_os_reminder: { type: boolean, default: false, description: 'Ý định ghi vào Reminders của máy; chỉ `true` khi có `reminder`.' }
+        reminder: { oneOf: [{ $ref: '#/components/schemas/MemorialReminderRequest' }, { type: 'null' }] }
     MemorialRelationship:
       type: string
       enum: [GRANDFATHER_PATERNAL, GRANDFATHER_MATERNAL, GRANDMOTHER_PATERNAL, GRANDMOTHER_MATERNAL, FATHER, MOTHER, SPOUSE, SIBLING, CHILD, OTHER]
       description: Ông nội, ông ngoại, bà nội, bà ngoại, cha, mẹ, vợ/chồng, anh chị em, con, khác.
-    MemorialReminder:
+    MemorialReminderRequest:
       type: object
-      description: Cài đặt nhắc. App tự đặt thông báo local; server không gửi thông báo.
+      description: Cài đặt nhắc khi **ghi** (`POST`/`PUT`). Server tự lập kế hoạch và gửi nhắc (ADR-0002). Chỉ nhận bốn mức và bốn giờ của sản phẩm; dòng cũ có giá trị khác chỉ đọc ra, không ghi lại được.
       additionalProperties: false
       required: [days_before, time]
       properties:
-        days_before: { type: integer, minimum: 0, maximum: 30, description: Nhắc trước bao nhiêu ngày so với ngày giỗ., example: 3 }
-        time: { type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$', description: Giờ nhắc `HH:mm` 24 giờ., example: '07:30' }
-        timezone: { type: string, description: Tên múi giờ IANA. Request không gửi thì mặc định `Asia/Ho_Chi_Minh`; response luôn có., example: Asia/Ho_Chi_Minh }
+        days_before: { type: integer, enum: [0, 1, 3, 7], description: 'Nhắc trước bao nhiêu ngày: 0 (đúng ngày), 1, 3 hoặc 7.', example: 3 }
+        time: { type: string, enum: ['06:00', '07:00', '12:00', '19:00'], description: 'Giờ nhắc theo múi giờ tài khoản (`Profile.timezone`).', example: '07:00' }
+    MemorialReminder:
+      type: object
+      description: |
+        Cài đặt nhắc đã lưu. Response có thể trả giá trị **ngoài** bốn lựa chọn hiện tại nếu dòng được ghi trước v4.0 (giữ nguyên tới khi người dùng lưu lại); vì vậy schema đọc rộng hơn schema ghi.
+      additionalProperties: false
+      required: [days_before, time]
+      properties:
+        days_before: { type: integer, minimum: 0, maximum: 30, description: 'Số ngày nhắc trước. Giá trị mới chỉ 0/1/3/7; dòng cũ có thể 0–30.' }
+        time: { type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$', description: 'Giờ nhắc `HH:mm` 24 giờ. Giá trị mới chỉ 06:00/07:00/12:00/19:00; dòng cũ có thể lẻ phút.' }
     Memorial:
       type: object
       description: Một người trong sổ giỗ.
-      required: [id, full_name, relationship, death_date, death_calendar, death_day, death_month, death_leap_month, note, photo_url, reminder, add_to_os_reminder, created_at, updated_at]
+      required: [id, full_name, relationship, death_date, death_calendar, death_day, death_month, death_leap_month, note, photo_url, reminder, created_at, updated_at]
       properties:
         id: { type: integer, example: 12 }
         full_name: { type: string, example: Nguyễn Văn A }
@@ -7236,11 +7249,10 @@ components:
         death_calendar: { type: string, enum: [solar, lunar], description: 'Lịch người dùng đã nhập; app dùng để hiển thị lại đúng cách đã nhập (đổi dương sang âm khi cần).' }
         death_day: { type: [integer, 'null'], description: 'Có giá trị chỉ khi không biết năm.' }
         death_month: { type: [integer, 'null'], description: 'Có giá trị chỉ khi không biết năm.' }
-        death_leap_month: { type: [boolean, 'null'], description: 'Có giá trị chỉ khi không biết năm.' }
+        death_leap_month: { type: [boolean, 'null'], description: 'Có giá trị chỉ khi không biết năm. Khi có `death_date`, luôn `null`; client khôi phục cờ nhuận bằng cách đổi `death_date` dương → âm (BR-MEM-04, Appendix B mục 1).' }
         note: { type: [string, 'null'] }
         photo_url: { type: [string, 'null'], description: 'Signed URL sống 15 phút tới ảnh, `null` khi mục chưa có ảnh.', example: null }
-        reminder: { oneOf: [{ $ref: '#/components/schemas/MemorialReminder' }, { type: 'null' }] }
-        add_to_os_reminder: { type: boolean, description: 'Ý định của người dùng, không phải trạng thái thật trên máy nào.' }
+        reminder: { oneOf: [{ $ref: '#/components/schemas/MemorialReminder' }, { type: 'null' }], description: '`null` = tắt nhắc. Giá trị có thể ngoài bốn lựa chọn hiện tại nếu dòng ghi trước v4.0.' }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
     MemorialEnvelope:
@@ -8196,12 +8208,14 @@ components:
     Profile:
       type: object
       description: |
-        Hồ sơ của chính người dùng. Field chưa có giá trị **vắng mặt** (không phải `null`).
-      required: [email, email_verified, phone_number]
+        Hồ sơ của chính người dùng. Field chưa có giá trị **vắng mặt** (không phải `null`); `timezone` là ngoại lệ, **luôn có**.
+      required: [email, email_verified, phone_number, timezone]
       properties:
         email: { type: string, format: email }
         email_verified: { type: boolean, description: '`true` khi `users.email_verified_at` đã có, tức tài khoản đã xác minh email bằng mã lúc đăng ký.' }
         phone_number: { type: string, description: Đầy đủ, không che. }
+        timezone: { type: string, maxLength: 64, default: Asia/Ho_Chi_Minh, description: 'Tên múi giờ IANA của tài khoản (`users.timezone`), dùng để lập kế hoạch nhắc giỗ. Luôn có trong response; tài khoản chưa từng báo nhận `Asia/Ho_Chi_Minh`.', example: Asia/Ho_Chi_Minh }
+        full_name: { type: string, maxLength: 300, description: 'Họ và tên. Vắng mặt với tài khoản tạo trước v7.5 của đăng ký (chưa có tên).' }
         dharma_name: { type: string, description: Pháp danh. Vắng mặt khi chưa có. }
         ordination_temple: { $ref: '#/components/schemas/TempleRef' }
         avatar_url: { type: string, description: 'Địa chỉ đọc có chữ ký, sống 15 phút. Vắng mặt khi chưa có ảnh.' }
@@ -8215,12 +8229,14 @@ components:
     ProfileUpdateRequest:
       type: object
       description: |
-        Cập nhật từng phần. Field vắng mặt giữ nguyên; `null`, chuỗi rỗng hoặc toàn khoảng trắng xoá giá trị.
+        Cập nhật từng phần. Field vắng mặt giữ nguyên; `null`, chuỗi rỗng hoặc toàn khoảng trắng xoá giá trị — **trừ `timezone`**: `null`, rỗng, toàn khoảng trắng, `"Local"` hoặc tên IANA không hợp lệ trả `400 VALIDATION_ERROR` với `details.field = "timezone"` và không đổi field nào.
         Field khác (kể cả `email`, `phone_number`) bị từ chối cả request.
       additionalProperties: false
       properties:
+        full_name: { type: string, maxLength: 300, description: 'Họ và tên; cắt khoảng trắng, chuẩn hoá NFC. Không xoá được: `null`/rỗng/quá 300 ký tự trả `400 INVALID_FULL_NAME`.' }
         dharma_name: { type: [string, 'null'], maxLength: 255 }
         ordination_temple_id: { type: [string, 'null'], description: 'Id chùa từ `GET /v1/temples/options`.' }
+        timezone: { type: string, maxLength: 64, description: 'Tên IANA mới của tài khoản. Không nhận `null`. Sau khi lưu, server tính lại kế hoạch nhắc của mọi mục có nhắc; tính lại lỗi trả `500` nhưng giá trị đã lưu vẫn giữ.' }
     AvatarUploadRequest:
       type: object
       required: [content_type, size_bytes]

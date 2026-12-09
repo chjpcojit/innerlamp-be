@@ -1,8 +1,8 @@
 # Tasks — profile
 
-Version: 1.5
-Last updated: 2026-10-11
-Status: implemented, Phase 1–5 xong và đã kiểm chứng (unit + repository trên Postgres thật + adapter và E2E luồng avatar đầy đủ trên emulator `fake-gcs-server` thật, URL không ký). Còn mở: hai mục kiểm tra trước deploy/go-live (`TD-001`, `TD-002`), mục `US-004` của người duyệt spec và concept OKF. Không còn marker `⚠️ Not confirmed`; hai nợ kỹ thuật `TD-001`, `TD-002` ở `docs/tech-debt/profile/`.
+Version: 1.6
+Last updated: 2026-12-08
+Status: implemented (v1.5), Phase 1–7 xong và đã kiểm chứng (unit + repository trên Postgres thật + adapter và E2E luồng avatar đầy đủ trên emulator `fake-gcs-server` thật, URL không ký). **v1.6: Phase 8 (`timezone`) — đã implement và kiểm chứng 2026-12-08 (unit/repository/E2E); contract `openapi.yaml` v4.0.0.** Còn mở: web docs ngoài folder, hai mục kiểm tra trước deploy/go-live (`TD-001`, `TD-002`), mục `US-004` của người duyệt spec và concept OKF. Hai nợ kỹ thuật `TD-001`, `TD-002` ở `docs/tech-debt/profile/`.
 Module: `profile`
 
 > See `changelog.md` in this folder for the version history of this spec.
@@ -77,3 +77,19 @@ Mỗi mục truy về một dòng trong bảng "Layers & components" hoặc mộ
 - [x] `delivery/http/profile_handler.go`: `profilePatchRequest.FullName`, `profileResponse.full_name` (`omitempty`); `delivery/http/errors.go` map `ErrInvalidFullName` → `400 INVALID_FULL_NAME`
 - [x] Test: usecase (NFC, null/blank/quá dài bị từ chối và không ghi, đúng giới hạn 300 được nhận), handler (tri-state, mã + `details.field`), repository (round-trip, giữ nguyên `dharma_name`), E2E (đọc sau đăng ký → sửa → null/blank/301 ký tự bị từ chối, giá trị không đổi)
 - [ ] Concept OKF `docs/knowledge/features/profile.md` nên nhắc `full_name` khi được làm mới (`il-okf-writer`)
+
+## Phase 8 — Múi giờ tài khoản `timezone` (v1.6)
+
+Phase này đã xong cùng `memorial` Phase 9 (2026-12-08): cột `users.timezone` (migration `0041`) và `MemorialReminderReplanner` đã có. Task hook `profile` trong `memorial/tasks.md` Phase 9 là **cùng một việc**, đã làm một lần: `profile` sở hữu route/validate/lưu, `memorial` sở hữu `ReplanUser`.
+
+- [x] **Phụ thuộc:** xác nhận `memorial` Phase 9 đã có migration `0041` (`users.timezone VARCHAR(64) NOT NULL DEFAULT 'Asia/Ho_Chi_Minh'`) và `MemorialUsecase.ReplanUser`; `profile` **không** viết migration riêng — pass 2026-12-08
+- [x] `domain/profile.go`: `Profile.Timezone string`; `ProfilePatch.Timezone OptionalString` (không xoá được); cập nhật `domain/mock_profile_repository.go`; khai báo/dùng `MemorialReminderReplanner` port (file thuộc `memorial`: `domain/memorial_reminder.go`)
+- [x] `usecase/profile_usecase.go`: inject `MemorialReminderReplanner`; `normalizePatch` validate `timezone` — trim, từ chối `null`/`""`/toàn dấu cách/`"Local"`, `time.LoadLocation` phải thành công (AC33); gọi `ReplanUser` sau `ProfileRepository.Update` commit khi `patch.Timezone.Set` (AC34), luôn chạy kể cả giá trị không đổi (AC36); lỗi replan trả lên handler, **không rollback** profile (AC35)
+- [x] Unit test usecase: bảng zone hợp lệ/không hợp lệ; zone sai + `full_name` hợp lệ → `Update` không được gọi; thứ tự `Update` → `ReplanUser`; replan lỗi → lỗi ra ngoài nhưng `Update` đã chạy; báo lại cùng zone vẫn gọi replan
+- [x] `repository/postgres_profile_repository.go`: `profileSelect`/`scanProfile` thêm `users.timezone`; `Update` thêm cột `timezone` khi patch có (không ghi `NULL`); repository test round-trip trên Postgres thật, giữ nguyên các cột khác
+- [x] `delivery/http/profile_handler.go`: `profileResponse.timezone` **không** `omitempty` (AC32); `profilePatchRequest.Timezone` (`optionalString`); `delivery/http/errors.go` trả `400 VALIDATION_ERROR` + `details.field = "timezone"`; handler test: GET luôn có key, PATCH tri-state, zone sai, replan lỗi → 500
+- [x] `cmd/main.go`: truyền `memorialUsecase` (hiện thực `MemorialReminderReplanner`) vào `ProfileUsecase`; không cho `nil` ở production; `cmd/profile_routes_test.go` vẫn xanh (5 route, auth, no-store, rate limit)
+- [x] tzdata: import `_ "time/tzdata"` hoặc cài `tzdata` trong image runtime; test nạp `America/Los_Angeles` trên image đã build (C-2) — import có sẵn từ HEAD; E2E LA pass trên macOS, chưa chứng minh trên image không có zoneinfo
+- [x] E2E (`e2e/profile_e2e_test.go`, cùng suite memorial Phase 9): PATCH `timezone` = `America/Los_Angeles` → GET trả đúng; đọc thẳng DB thấy `next_reminder_at`/`next_anniversary_date` đúng giờ địa phương (AC34); zone sai → `400`, hồ sơ không đổi; báo lại cùng zone → `200`, plan giữ nguyên (AC36) — pass 2026-12-08. AC35 (replan lỗi) cover ở usecase + handler vì binary không inject được.
+- [x] (ngoài folder, Tech Lead, 2026-12-08) `docs/specs/api/openapi.yaml` + `web/docs/public/openapi.yaml`: **đã có** `timezone` trong `Profile`/`ProfileUpdateRequest` và mô tả `400 VALIDATION_ERROR` — đã kiểm `openapi.yaml` v4.0.0, không sửa contract trong phase này
+- [ ] (ngoài folder) `web/docs/src/content/docs/guides/catalogues/profile.md`: thêm `timezone` theo contract v4.0.0 (trang hướng dẫn client)

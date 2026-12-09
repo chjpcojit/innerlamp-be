@@ -1,6 +1,20 @@
 # Changelog — profile
 
-Lịch sử phiên bản của bộ spec `requirements.md` / `design.md` / `flow.md` / `tasks.md` (cùng một version tại mọi thời điểm). `SRS.md` có version riêng (đang là 0.3).
+Lịch sử phiên bản của bộ spec `requirements.md` / `design.md` / `flow.md` / `tasks.md` (cùng một version tại mọi thời điểm). `SRS.md` có version riêng (đang là 0.4).
+
+## v1.6 (2026-12-08)
+
+Thêm `timezone` vào `GET/PATCH /v1/users/me` để feature `memorial` lập kế hoạch nhắc (AC37); không thêm route, không đổi hành vi cũ. Mức version: **MINOR** (additive; bước P-5b chỉ chạy khi body có `timezone`).
+
+- `requirements.md`: AC1/AC2/AC8/AC15 nhắc `timezone`; thêm `US-PROFILE-04` + **AC32–AC36** — GET luôn trả zone (mặc định `Asia/Ho_Chi_Minh`); PATCH chỉ nhận IANA zone `time.LoadLocation` nạp được, từ chối `null`/`""`/toàn dấu cách/`"Local"` → `400 VALIDATION_ERROR` + `details.field = "timezone"`, không đổi field nào; lưu zone trong cùng `UPDATE` rồi tính lại `next_reminder_at`/`next_anniversary_date` của mọi mục có nhắc; replan lỗi → `500 INTERNAL_ERROR`, giữ zone đã lưu, plan cũ nguyên; báo lại cùng zone là idempotent. Cập nhật bảng contract + hai ví dụ JSON. Header thêm `Mode`/`Contract`/`Product spec`, sửa nguồn `SRS.md` v0.4. Out of scope chỉ còn đúng các trường đã chốt (gồm `timezone`).
+- `design.md`: `Profile.Timezone`, `ProfilePatch.Timezone` (không xoá được), port `MemorialReminderReplanner`, ràng buộc C-1…C-6 (tzdata trong image, một `UPDATE` nguyên tử, replan transaction riêng, không đọc bảng `memorials`), **Step P-5b** (replan sau commit), bảng Test plan v1.6; schema ghi `users.timezone` do memorial migration `0041` tạo; không stub replanner (Phase 8 + memorial Phase 9 cùng release).
+- `flow.md`: sơ đồ Đọc/sửa thêm participant `memorial`, bước P-5b và nhánh `500`; response ghi `timezone` luôn có. Các bước P-1…P-7 khác không đổi.
+- `tasks.md`: thêm Phase 8 (mọi mục `[ ]`, `blocked by` memorial Phase 9 + contract); Phase 1–7 giữ nguyên.
+- `SRS.md`: **không sửa** (legacy draft v0.4; `docs/product/profile/` chưa tồn tại). `timezone` dẫn từ `docs/product/memorial/product.md` @ v2.1 — `BR-MEM-11` + Appendix B mục 3; không chép rule sang spec này.
+- Resolved: không có câu hỏi mở mới. Hai quyết định lấy từ brief của Chưởng Môn và memorial AC37: dùng `400 VALIDATION_ERROR` (không thêm mã `INVALID_TIMEZONE`) và `timezone` không xoá được.
+- Upstream: product `memorial` v2.1 (không đổi); contract `docs/specs/api/openapi.yaml` v4.0.0 đã có `timezone` trong `Profile` + `ProfileUpdateRequest` (cả `web/docs/public/openapi.yaml`).
+- Reason: memorial Phase 9 (AC37) cần `profile` có field `timezone`; yêu cầu từ Chưởng Môn ngày 2026-12-08, worktree `feat/memorial-reminders` @ `fe64576` (`origin/main` 2026-11-17).
+- Follow-ups outside this folder: `docs/specs/api/openapi.yaml` + `web/docs/public/openapi.yaml` (Tech Lead); `web/docs/src/content/docs/guides/catalogues/profile.md`; `docs/specs/db/erd.mmd`/`erd.svg` (memorial Phase 9); `docs/knowledge/features/profile.md` (OKF); `docs/product/profile/product.md` (ba-writer — profile còn là legacy `SRS.md` v0.4, chưa migrate).
 
 ## v1.5 (2026-10-11)
 

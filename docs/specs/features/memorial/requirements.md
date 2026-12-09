@@ -1,14 +1,14 @@
 # Requirements — memorial
 
-Version: 4.2
-Last updated: 2026-10-14
-Status: v1 CRUD (US-MEM-01..04, 5 route) đã implement 2026-10-07 và có test unit/repository/E2E. **v4.0 đổi hành vi (chưa implement):** lựa chọn nhắc thu hẹp, múi giờ chuyển lên tài khoản, bỏ `reminder.timezone`/`add_to_os_reminder`, server lập lịch và gửi nhắc bằng job hằng giờ (US-MEM-06, US-MEM-07; `tasks.md` Phase 8–10, mọi mục `[ ]`). Ảnh (US-MEM-05) vẫn hoãn vì GCS (`docs/tech-debt/memorial/TD-001`). Marker mở: bucket GCS (Phase 6), feature notification chưa có spec (chặn Phase 10), không còn câu hỏi product.
+Version: 4.4
+Last updated: 2026-12-08
+Status: v1 CRUD (US-MEM-01..04, 5 route) và ảnh (US-MEM-05, 2 route — Phase 6) đã implement. **Phase 7–9 đã implement 2026-12-08:** vector AC46, contract `openapi.yaml` v4.0.0, migration `0041`, planner/`ReplanUser` (AC34–AC39), profile `timezone` + replan hook (AC37). **Phase 10 (job gửi nhắc, US-MEM-07) chưa làm — chặn bởi feature notification (ADR-0001).** Marker mở: feature notification; không còn câu hỏi product.
 Module: `memorial`
 Code: `services/appService/`
 Product spec: `docs/product/memorial/product.md` @ v2.1
-Contract: `docs/specs/api/openapi.yaml` (this repo)
+Contract: `docs/specs/api/openapi.yaml` (this repo) @ v4.0.0
 Architecture: ADR-0001 (inbox + push), ADR-0002 (server tính và gửi nhắc) — cả hai Accepted 2026-10-14
-Implements: BR-MEM-01, BR-MEM-02, BR-MEM-03, BR-MEM-04, BR-MEM-05, BR-MEM-06, BR-MEM-07, BR-MEM-10, BR-MEM-11, BR-MEM-12, BR-MEM-13, FR-MEM-003, FR-MEM-004, FR-MEM-005, FR-MEM-007, FR-MEM-008, FR-MEM-009 (removed — bỏ field), FR-MEM-011 (planned), FR-MEM-012, FR-MEM-013, NFR-MEM-02, NFR-MEM-03, NFR-MEM-04
+Implements: BR-MEM-01, BR-MEM-02, BR-MEM-03, BR-MEM-04, BR-MEM-05, BR-MEM-06, BR-MEM-07, BR-MEM-10, BR-MEM-11, BR-MEM-12, BR-MEM-13, FR-MEM-003, FR-MEM-004, FR-MEM-005, FR-MEM-007, FR-MEM-008, FR-MEM-009 (removed — bỏ field), FR-MEM-011, FR-MEM-012, FR-MEM-013, NFR-MEM-02, NFR-MEM-03, NFR-MEM-04
 
 > See `changelog.md` in this folder for the version history of this spec.
 
@@ -20,7 +20,7 @@ Spec platform (layer 2) của **Sổ giỗ chạp** cho backend. Hành vi sản 
 - **Nhắc do server gửi** (ADR-0002, FR-MEM-008): mỗi mục có nhắc mang một kế hoạch dẫn xuất (`next_reminder_at`, `next_anniversary_date`); một Cloud Run Job chạy mỗi giờ gửi các nhắc đến hạn vào hộp thông báo (inbox) và đẩy push. **Inbox, đăng ký push token và `pkg/push`/`pkg/push/fcm` thuộc feature notification dùng chung (ADR-0001), không thuộc spec này** — memorial chỉ là producer đầu tiên.
 - **Múi giờ thuộc tài khoản** (`users.timezone`, BR-MEM-11, Appendix B mục 3), không còn theo mục.
 - **FR-MEM-009 bị bỏ**: `add_to_os_reminder` rời khỏi contract và schema (Appendix B mục 6).
-- **Ảnh** (FR-MEM-011, planned): giới hạn 5 MB, JPEG/PNG/WebP khớp product spec; thiết kế upload multipart qua BE → GCS giữ ở US-MEM-05, hoãn tới Phase 6.
+- **Ảnh** (FR-MEM-011): giới hạn 5 MB, JPEG/PNG/WebP khớp product spec; upload multipart qua BE → GCS đã implement ở Phase 6 (2026-11-16).
 - Mã user story `US-MEM-01..05` và số AC giữ nguyên để không gãy tham chiếu trong code/test (AC10 bỏ nhưng giữ số); AC mới đánh số tiếp từ 34.
 
 ---
@@ -94,7 +94,7 @@ Spec platform (layer 2) của **Sổ giỗ chạp** cho backend. Hành vi sản 
 ## Acceptance Criteria (EARS notation)
 
 22. WHEN a `DELETE /v1/memorials/{id}` request arrives AND the memorial belongs to the token's user, THE SYSTEM SHALL delete the row (xoá cứng, kéo theo kế hoạch nhắc của nó), remove its memorial reminders from the notification list in the same transaction, and return `200` `{"success": true}` (không `data`, theo `api-response-envelope` AC11). (FR-MEM-005, BR-MEM-12)
-23. WHEN a memorial with a photo is deleted, THE SYSTEM SHALL also delete the GCS object **after** the row is gone, best-effort: WHEN the object delete fails, THE SYSTEM SHALL still return `200`, log the failure with the object key (không log tên/ghi chú), and leave the orphan object for a cleanup job (⚠️ chưa có — xem Pending). (FR-MEM-011, NFR-MEM-02)
+23. WHEN a memorial with a photo is deleted, THE SYSTEM SHALL also delete the GCS object **after** the row is gone, best-effort: WHEN the object delete fails, THE SYSTEM SHALL still return `200`, log the failure with the object key (không log tên/ghi chú), and leave the orphan object for a cleanup job (⚠️ chưa có — xem Deferred). (FR-MEM-011, NFR-MEM-02)
 24. WHEN `{id}` does not exist or belongs to another user — kể cả gọi lại lần hai sau khi đã xoá — THE SYSTEM SHALL return `404 MEMORIAL_NOT_FOUND` and SHALL NOT delete anything. (BR-MEM-01, BR-MEM-12)
 
 ## Áp dụng cho mọi route và cho job nhắc
@@ -103,7 +103,7 @@ Spec platform (layer 2) của **Sổ giỗ chạp** cho backend. Hành vi sản 
 
 ## US-MEM-05: Ảnh của người đã mất
 
-> ⏸ **HOÃN — chưa thuộc v1.** Chặn bởi hạ tầng GCS. AC25–AC32, nhánh "có ảnh" của AC16 và các nhánh xoá object ở AC23 chưa được implement; cho tới Phase 6, `photo_url` luôn là `null` và hai route ảnh chưa tồn tại. Nội dung dưới đây giữ nguyên để làm việc ngay khi GCS sẵn sàng.
+> **Đã implement 2026-11-16 (Phase 6).** AC25–AC32, nhánh "có ảnh" của AC16 và các nhánh xoá object ở AC23 có code và test; hai route ảnh đã có trong contract v4.0.0.
 
 ## User Story
 
@@ -122,7 +122,7 @@ Spec platform (layer 2) của **Sổ giỗ chạp** cho backend. Hành vi sản 
 31. WHEN `{id}` does not exist or belongs to another user, THE SYSTEM SHALL return `404 MEMORIAL_NOT_FOUND` **before** reading the uploaded body into storage — người lạ không thể dùng route này để đẩy file lên bucket. (FR-MEM-011)
 32. WHEN a storage call fails (ghi/ký URL), THE SYSTEM SHALL return `500 INTERNAL_ERROR` without leaking the cause, and the row's `photo_object_key` SHALL stay pointing at the previous object (hoặc `NULL`) — không bao giờ trỏ vào object chưa ghi được. (FR-MEM-011)
 
-## US-MEM-06: Lập kế hoạch nhắc (v4.0, chưa implement)
+## US-MEM-06: Lập kế hoạch nhắc (Phase 9, đã implement 2026-12-08)
 
 ## User Story
 
@@ -141,7 +141,7 @@ Spec platform (layer 2) của **Sổ giỗ chạp** cho backend. Hành vi sản 
 38. WHEN a user has never reported a time zone, THE SYSTEM SHALL plan that user's reminders in `Asia/Ho_Chi_Minh` (giá trị mặc định của `users.timezone`). (BR-MEM-11)
 39. WHEN a memorial has a reminder but no plan (`next_reminder_at IS NULL` — dòng có từ trước migration v4.0, hoặc lần tính lại trước đó lỗi), THE SYSTEM SHALL plan it at the start of the next job run (AC40) with the same rule as AC34, before any delivery. (platform)
 
-## US-MEM-07: Gửi nhắc giỗ (job hằng giờ, v4.0, chưa implement)
+## US-MEM-07: Gửi nhắc giỗ (job hằng giờ, Phase 10, chưa làm — chặn notification)
 
 ## User Story
 
@@ -161,7 +161,7 @@ Spec platform (layer 2) của **Sổ giỗ chạp** cho backend. Hành vi sản 
 
 ## API contract (confirmed surface for this feature)
 
-Có trong `docs/specs/api/openapi.yaml` (tag Memorials, 5 route; hai route ảnh chưa có vì hoãn) và `web/docs/public/openapi.yaml`. **v4.0 đổi schema `Memorial`/`MemorialRequest` (bỏ `add_to_os_reminder`, bỏ `reminder.timezone`, thu hẹp `reminder`) — `openapi.yaml` chưa cập nhật, xem `tasks.md` Phase 8.** Mọi route đều `RequireAuth` (`authMiddleware.AuthenticateFunc`, `RequireTokenType: "access"`); `user_id` luôn lấy từ token, **không bao giờ** từ path/body.
+Có trong `docs/specs/api/openapi.yaml` (tag Memorials; schema v4.0.0) và `web/docs/public/openapi.yaml`. **v4.0 đổi schema `Memorial`/`MemorialRequest` (bỏ `add_to_os_reminder`, bỏ `reminder.timezone`, thu hẹp `reminder`) — contract v4.0.0 đã cập nhật, xem `tasks.md` Phase 8.** Mọi route đều `RequireAuth` (`authMiddleware.AuthenticateFunc`, `RequireTokenType: "access"`); `user_id` luôn lấy từ token, **không bao giờ** từ path/body.
 
 | Method | Path | Auth | Success | Failure codes |
 |---|---|---|---|---|
@@ -170,8 +170,8 @@ Có trong `docs/specs/api/openapi.yaml` (tag Memorials, 5 route; hai route ảnh
 | GET | `/v1/memorials/{id}` | RequireAuth | `200` `Memorial` | 401, 404 `MEMORIAL_NOT_FOUND`, 405, 500 |
 | PUT | `/v1/memorials/{id}` | RequireAuth | `200` `Memorial` | 400 `VALIDATION_ERROR`, 401, 404, 405, 500 |
 | DELETE | `/v1/memorials/{id}` | RequireAuth | `200` `{"success": true}` | 401, 404, 405, 500 |
-| PUT | `/v1/memorials/{id}/photo` ⏸ hoãn | RequireAuth | `200` `Memorial` | 400 `VALIDATION_ERROR`, 401, 404, 413 `PHOTO_TOO_LARGE`, 415 `PHOTO_UNSUPPORTED_TYPE`, 500 |
-| DELETE | `/v1/memorials/{id}/photo` ⏸ hoãn | RequireAuth | `200` `Memorial` | 401, 404, 500 |
+| PUT | `/v1/memorials/{id}/photo` | RequireAuth | `200` `Memorial` | 400 `VALIDATION_ERROR`, 401, 404, 413 `PHOTO_TOO_LARGE`, 415 `PHOTO_UNSUPPORTED_TYPE`, 500 |
+| DELETE | `/v1/memorials/{id}/photo` | RequireAuth | `200` `Memorial` | 401, 404, 500 |
 | PATCH | `/v1/users/me` (field `timezone`, **thuộc `profile`**) | RequireAuth | như `profile` | 400 (mã lỗi do spec `profile` chốt), 401, 500 (AC37) |
 
 Không có route mới của memorial cho nhắc: job không phải HTTP. Inbox (`list`, `unread count`, `mark read`) và đăng ký push token là route của feature notification (ADR-0001).
@@ -188,7 +188,7 @@ Không có route mới của memorial cho nhắc: job không phải HTTP. Inbox 
 | `death_day`, `death_month` | int \| `null` | chỉ có khi năm không rõ, theo `death_calendar` |
 | `death_leap_month` | bool \| `null` | chỉ có khi năm không rõ (và `lunar` mới có thể `true`); khi có `death_date`, cờ nhuận khôi phục bằng cách đổi `death_date` dương → âm |
 | `note` | string \| `null` | ≤ 1000 ký tự |
-| `photo_url` | string \| `null` | signed URL, hạn 15 phút; **luôn `null` cho tới khi làm US-MEM-05** |
+| `photo_url` | string \| `null` | signed URL, hạn 15 phút; `null` khi mục chưa có ảnh |
 | `reminder` | `{days_before: 0\|1\|3\|7, time: "06:00"\|"07:00"\|"12:00"\|"19:00"}` \| `null` | v4.0; dòng cũ có thể trả giá trị ngoài danh sách (AC17a) |
 | `created_at`, `updated_at` | RFC 3339 | |
 
@@ -206,18 +206,11 @@ Request tạo/sửa gửi cùng các field trên trừ `id`, `photo_url`, `creat
 
 ## Deferred (có theo dõi, không chặn v1)
 
-- **US-MEM-05 — ảnh** (route `PUT/DELETE /v1/memorials/{id}/photo`, adapter GCS, signed URL): hoãn vì chưa làm được GCS. Theo dõi ở `tasks.md` Phase 6.
-- **Dọn object GCS mồ côi** (xoá object thất bại, hoặc xoá tài khoản sau này): "tính sau" — chỉ có ý nghĩa khi đã có ảnh, nên đi cùng Phase 6.
+- **Dọn object GCS mồ côi** (xoá object thất bại, hoặc xoá tài khoản sau này): "tính sau" — Phase 6 đã xong phần ảnh; dọn rác vẫn để sau.
 
 ## Pending (not yet implemented)
 
-- Ảnh (US-MEM-05) — `tasks.md` Phase 6, nợ `docs/tech-debt/memorial/TD-001`.
-- Contract nhắc v4.0 (AC9, AC10 bỏ, AC12, AC17a/17b) — Phase 8.
-- Lập kế hoạch nhắc (US-MEM-06) — Phase 9.
 - Job gửi nhắc (US-MEM-07) — Phase 10, bị chặn bởi feature notification.
-- Chạy vector (AC46) — Phase 7 (`death-date-conversion.json`) và Phase 9 (`next-anniversary.json`, `reminder-moment.json`).
-
-> ⚠️ Not confirmed: bucket GCS cho ảnh sổ giỗ — `config.dev.yaml` chỉ có `innerlamp-avatars-dev`; dùng chung bucket (prefix `memorials/`) hay tạo bucket riêng, và service account Cloud Run có quyền ký signed URL (`iam.serviceAccounts.signBlob`) chưa — chặn Phase 6 (ảnh), **không** chặn v1.
 
 > ⚠️ Not confirmed: feature notification (ADR-0001) chưa có spec (`docs/specs/features/notification/` chưa tồn tại) — schema inbox, cột/ràng buộc UNIQUE cho idempotency key, cách ghi một notification **trong cùng transaction** với job (AC40), cổng gửi push sau commit (AC43), dữ liệu một notification loại memorial mang theo — chặn Phase 10 (AC40–AC43); spec này chỉ nêu những gì memorial cần (xem `design.md` "Phụ thuộc feature notification").
 
@@ -226,8 +219,8 @@ Request tạo/sửa gửi cùng các field trên trừ `id`, `photo_url`, `creat
 - **Vì sao chỉ lưu dương lịch là ổn** (khi có năm). Ngày mất là *một ngày trong quá khứ*, đã cố định; quy đổi nó âm ↔ dương mang tính xác định, nên lưu dương + cờ `death_calendar` **không mất thông tin** — client (và từ v4.0 cả server, khi lập kế hoạch nhắc) đổi lại ra đúng ngày âm đã nhập, kể cả tháng nhuận. Rủi ro là **thuật toán âm lịch ở client** khi quy đổi trước lúc gửi: sai một lần là dương lưu sai vĩnh viễn. Giảm rủi ro: BR-MEM-10, NFR-MEM-03 và vector `rules/*.json`.
 - **Server tính kỳ giỗ chỉ để nhắc.** Kế hoạch nhắc dùng `domain/lunarcal` (UTC+7, BR-MEM-10) cho ngày âm, còn múi giờ tài khoản chỉ quyết định "hôm nay" và giờ địa phương của lời nhắc (ADR-0002). Mục âm lịch có năm: server đổi `death_date` dương → âm để lấy ngày/tháng; cờ nhuận không đổi kỳ giỗ (BR-MEM-04, BR-MEM-05).
 - **Giá trị nhắc cũ ngoài danh sách (quyết định platform v4.0).** Không viết lại dữ liệu khi migrate: product (FR-MEM-007) muốn giữ giá trị đã lưu tới khi user lưu lại, nên DB vẫn cho `reminder_days_before` 0..30 và mọi `reminder_time`; chỉ request ghi mới bị thu hẹp (AC9). Job gửi đúng giá trị cũ (AC17a): lead bất kỳ vẫn tính được, giờ lẻ như 07:30 được gửi ở lượt chạy đầu giờ kế tiếp (≤ 1 giờ, vẫn trong NFR-MEM-04). Sản phẩm chưa phát hành nên thực tế chỉ có dữ liệu dev.
-- **Đổi contract không versioning (quyết định platform v4.0).** Sản phẩm chưa phát hành (product §2.7), nên bỏ `add_to_os_reminder` và `reminder.timezone` ngay trên `/v1`, không giữ field "nhận rồi bỏ qua", không mở `/v2`. Client gửi field cũ nhận `400 VALIDATION_ERROR` (AC12) — lỗi rõ ràng tốt hơn âm thầm bỏ qua. `info.version` của `openapi.yaml` tăng major khi cập nhật. Ba client đều phải theo product v2.0 nên phải đổi cùng lúc.
-- **Báo múi giờ tài khoản (quyết định platform v4.0).** Client gửi `timezone` (tên IANA của máy) qua `PATCH /v1/users/me` ngay sau khi đăng nhập và khi múi giờ máy đổi (product Appendix B mục 3) — dùng lại route sẵn có của `profile` thay vì thêm field vào `POST /v1/auth/login`, để một đường duy nhất vừa đặt vừa đổi. `GET /v1/users/me` trả `timezone`. Spec `profile` phải thêm field này (follow-up, không sửa ở đây). Mỗi lần báo đều tính lại kế hoạch kể cả khi múi giờ không đổi — rẻ (≤ 100 mục) và giúp AC37 tự lành sau lỗi.
+- **Đổi contract không versioning (quyết định platform v4.0).** Sản phẩm chưa phát hành (product §2.7), nên bỏ `add_to_os_reminder` và `reminder.timezone` ngay trên `/v1`, không giữ field "nhận rồi bỏ qua", không mở `/v2`. Client gửi field cũ nhận `400 VALIDATION_ERROR` (AC12) — lỗi rõ ràng tốt hơn âm thầm bỏ qua. `info.version` của `openapi.yaml` đã tăng major lên `4.0.0`. Ba client đều phải theo product v2.0 nên phải đổi cùng lúc.
+- **Báo múi giờ tài khoản (quyết định platform v4.0).** Client gửi `timezone` (tên IANA của máy) qua `PATCH /v1/users/me` ngay sau khi đăng nhập và khi múi giờ máy đổi (product Appendix B mục 3) — dùng lại route sẵn có của `profile` thay vì thêm field vào `POST /v1/auth/login`, để một đường duy nhất vừa đặt vừa đổi. `GET /v1/users/me` trả `timezone`. Spec `profile` v1.6 đã thêm field này (AC32–AC36); code Phase 8 đã implement 2026-12-08 — hook đã nối. Mỗi lần báo đều tính lại kế hoạch kể cả khi múi giờ không đổi — rẻ (≤ 100 mục) và giúp AC37 tự lành sau lỗi.
 - **Công tắc thông báo của tài khoản** (ADR-0001; product.md@2.1, FR-MEM-008): chỉ tắt push trên mọi thiết bị của tài khoản, lời nhắc vẫn vào inbox. Nên job memorial **luôn** tạo notification khi đến hạn; việc bỏ push thuộc feature notification. Quyền thông báo ở OS của từng máy là chuyện riêng của máy đó.
 - **Không gửi hai lần** dựa vào idempotency key (`memorial_id`, `next_anniversary_date`) có UNIQUE ở DB, không chỉ dựa vào khoá dòng — `FOR UPDATE SKIP LOCKED` chỉ để hai lượt chạy chồng nhau không làm cùng một việc.
 - **Push chỉ có quan hệ và số ngày** (NFR-MEM-02, §3.1.1): `OTHER` hiện là "người thân". Số ngày tính lúc gửi, nên lời nhắc "trước 1 ngày" gửi trễ vào đúng ngày giỗ (BR-MEM-13) dùng câu "Hôm nay là giỗ …".
@@ -254,7 +247,7 @@ Request tạo/sửa gửi cùng các field trên trừ `id`, `photo_url`, `creat
 - ~~Tháng nhuận: quy ước giỗ các năm không có tháng nhuận đó?~~ → Dùng tháng thường cùng số — nay là BR-MEM-05 của product; server áp khi lập kế hoạch nhắc (v4.0). Resolved 2026-10-07.
 - ~~Ảnh HEIC/HEIF từ iPhone?~~ → **App đổi HEIC/HEIF → JPEG trước khi upload**, BE chỉ nhận jpeg/png/webp — product FR-MEM-011 (đã xác nhận 2026-10-07; file giả định `A-001` đã xoá 2026-10-14). Resolved 2026-10-07.
 - ~~Cờ `add_to_os_reminder` trên nhiều thiết bị / nhiều OS?~~ → Client tự xử lý. Resolved 2026-10-07; **superseded v4.0**: cờ bị bỏ (FR-MEM-009 removed).
-- ~~Ảnh bằng GCS ngay bây giờ?~~ → **Tạm bỏ qua** vì chưa làm được; US-MEM-05 chuyển sang Deferred. Resolved 2026-10-07.
+- ~~Ảnh bằng GCS ngay bây giờ?~~ → **Tạm bỏ qua** vì chưa làm được; US-MEM-05 chuyển sang Deferred. Resolved 2026-10-07. **Superseded 2026-11-16:** Phase 6 đã implement ảnh.
 - ~~Dọn object GCS mồ côi?~~ → **Tính sau**, đi cùng ảnh (Deferred). Resolved 2026-10-07.
 - ~~Ngày mất chỉ biết ngày/tháng, không biết năm?~~ → **Năm là tuỳ chọn** (AC6a, AC6b, AC17). Resolved 2026-10-07.
 - ~~`relationship = OTHER` có cần nhãn tự do?~~ → **Không**. Resolved 2026-10-07.

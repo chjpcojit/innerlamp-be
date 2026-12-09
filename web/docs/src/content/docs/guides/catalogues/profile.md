@@ -1,9 +1,9 @@
 ---
 title: Hồ sơ cá nhân và ảnh đại diện
-description: "Endpoint xem hồ sơ của chính mình, sửa họ tên, pháp danh và chùa quy y, đặt/đổi/gỡ ảnh đại diện bằng signed URL; giới hạn 10 request mỗi phút."
+description: "Endpoint xem hồ sơ của chính mình, sửa họ tên, pháp danh, chùa quy y và múi giờ tài khoản, đặt/đổi/gỡ ảnh đại diện bằng signed URL; giới hạn 10 request mỗi phút."
 ---
 
-Người dùng xem hồ sơ của **chính mình**, sửa **họ tên**, **pháp danh** và **nơi quy y/xuất gia**, và đặt, đổi hoặc gỡ **ảnh đại diện**. Mọi endpoint đều **cần đăng nhập**: gửi `Authorization: Bearer <access_token>` (xem [Xác thực](/guides/authentication/)). Người dùng luôn là `user_id` trong token; không có endpoint nào nhận user id từ client và không xem được hồ sơ người khác.
+Người dùng xem hồ sơ của **chính mình**, sửa **họ tên**, **pháp danh**, **nơi quy y/xuất gia** và **múi giờ tài khoản**, và đặt, đổi hoặc gỡ **ảnh đại diện**. Mọi endpoint đều **cần đăng nhập**: gửi `Authorization: Bearer <access_token>` (xem [Xác thực](/guides/authentication/)). Người dùng luôn là `user_id` trong token; không có endpoint nào nhận user id từ client và không xem được hồ sơ người khác.
 
 :::caution[Upload ảnh chưa được kiểm chứng trên storage thật]
 Năm endpoint đã chạy ở server và luồng upload ảnh (xin vé → upload → xác nhận) đã được kiểm chứng đầu-cuối, nhưng **trên storage emulator của môi trường dev**, nơi địa chỉ upload/đọc **không có chữ ký** và storage **không ép** giới hạn 5 MB, loại file hay hạn URL (server vẫn kiểm lại loại và dung lượng ở bước xác nhận). Trên bucket GCS thật, chữ ký và các giới hạn đó chưa được kiểm tra (nợ kỹ thuật `TD-001`), cần làm trước khi deploy.
@@ -14,7 +14,7 @@ Năm endpoint đã chạy ở server và luồng upload ảnh (xin vé → uploa
 | Thao tác | Endpoint |
 | --- | --- |
 | Xem hồ sơ | `GET /v1/users/me` |
-| Sửa họ tên, pháp danh, chùa quy y | `PATCH /v1/users/me` |
+| Sửa họ tên, pháp danh, chùa quy y, múi giờ | `PATCH /v1/users/me` |
 | Xin quyền upload ảnh (bước 1) | `POST /v1/users/me/avatar/upload-url` |
 | Xác nhận ảnh đã upload (bước 2) | `POST /v1/users/me/avatar/confirm` |
 | Gỡ ảnh đại diện | `DELETE /v1/users/me/avatar` |
@@ -38,6 +38,7 @@ Các con số trên trang này (255 ký tự pháp danh, 5 MB ảnh, 5 phút quy
     "email": "an@example.com",
     "email_verified": true,
     "phone_number": "0901234567",
+    "timezone": "Asia/Ho_Chi_Minh",
     "full_name": "Nguyễn Văn An",
     "dharma_name": "Thích Minh An",
     "ordination_temple": { "id": "temple_north_011", "name": "Chùa Bích Động" },
@@ -52,19 +53,20 @@ Các con số trên trang này (255 ký tự pháp danh, 5 MB ảnh, 5 phút quy
 | `email` | string | Luôn có. |
 | `email_verified` | bool | Luôn có. `true` với tài khoản đăng ký qua mã email (email được xác minh ở `verify-otp`), `false` với tài khoản cũ. |
 | `phone_number` | string | Luôn có, đầy đủ, không che. |
+| `timezone` | string | Tên IANA của tài khoản. **Luôn có**, không bao giờ `null`/rỗng; mặc định `Asia/Ho_Chi_Minh` khi người dùng chưa từng báo. |
 | `full_name` | string | Họ và tên. **Vắng mặt** với tài khoản tạo trước khi đăng ký bắt buộc họ tên. |
 | `dharma_name` | string | Pháp danh. **Vắng mặt** khi chưa có. |
 | `ordination_temple` | object | `{id, name}` của chùa quy y. **Vắng mặt** khi chưa chọn. |
 | `avatar_url` | string | Địa chỉ đọc ảnh, có chữ ký. **Vắng mặt** khi chưa có ảnh. |
 | `avatar_url_expires_at` | string | UTC, RFC 3339. Có cùng `avatar_url`. |
 
-Field chưa có giá trị **không xuất hiện** trong `data` (không phải `null`, không phải chuỗi rỗng). Client hiển thị "chưa cập nhật" khi vắng mặt.
+Field chưa có giá trị **không xuất hiện** trong `data` (không phải `null`, không phải chuỗi rỗng). Client hiển thị "chưa cập nhật" khi vắng mặt. Ngoại lệ: `timezone` **luôn có mặt**, mặc định `Asia/Ho_Chi_Minh` khi người dùng chưa từng báo.
 
 ### Địa chỉ ảnh hết hạn sau 15 phút
 
 `avatar_url` là địa chỉ có chữ ký, **không phải URL công khai cố định**. Đừng lưu nó lâu dài. Khi hết hạn (hoặc ảnh hiển thị lỗi 403), gọi lại `GET /v1/users/me` để lấy địa chỉ mới.
 
-## Sửa họ tên, pháp danh và chùa quy y
+## Sửa họ tên, pháp danh, chùa quy y và múi giờ
 
 `PATCH /v1/users/me` cập nhật **từng phần**: chỉ gửi field muốn đổi.
 
@@ -73,12 +75,14 @@ Field chưa có giá trị **không xuất hiện** trong `data` (không phải 
 | `full_name` | string | Họ và tên, tối đa 300 **ký tự** sau khi cắt khoảng trắng đầu cuối. **Bắt buộc có giá trị**: sửa được nhưng không xoá được. |
 | `dharma_name` | string \| null | Cắt khoảng trắng đầu cuối, tối đa 255 **ký tự** (không phải byte; chữ có dấu tính một ký tự). |
 | `ordination_temple_id` | string \| null | Id chùa lấy từ [`GET /v1/temples/options`](/guides/catalogues/temples/). Id không có trong danh sách trả `400 INVALID_TEMPLE`. |
+| `timezone` | string | Tên IANA, **phân biệt hoa/thường**, tối đa 64 ký tự sau khi cắt khoảng trắng. **Không xoá được**: `null`, `""`, toàn khoảng trắng hoặc `"Local"` trả `400 VALIDATION_ERROR` với `details.field = "timezone"`. |
 
 | Bạn gửi | Kết quả |
 | --- | --- |
 | Field **vắng mặt** | Giữ nguyên giá trị đang lưu. |
 | `null`, `""` hoặc chỉ khoảng trắng | **Xoá** giá trị (`dharma_name`, `ordination_temple_id`). Với `full_name`: bị từ chối `400 INVALID_FULL_NAME`. |
 | Một giá trị | Đặt giá trị mới. |
+| `timezone` gửi `null`/`""` | Bị từ chối `400 VALIDATION_ERROR` (`details.field = "timezone"`); đây là field duy nhất không xoá được. |
 | `{}` | Hợp lệ, hồ sơ không đổi. |
 
 ```json title="PATCH /v1/users/me — đổi pháp danh, gỡ chùa quy y"
@@ -89,11 +93,17 @@ Response `200` là **hồ sơ đầy đủ** sau khi cập nhật (cùng dạng 
 
 **Tất cả hoặc không gì:** nếu một field sai thì không field nào trong request được lưu. Ví dụ gửi pháp danh hợp lệ kèm chùa không tồn tại: pháp danh cũng không đổi.
 
+**Mỗi lần gửi `timezone`** (kể cả trùng giá trị đang lưu), sau khi lưu hồ sơ server tính lại kế hoạch nhắc giỗ của mọi mục trong sổ giỗ, dùng múi giờ mới. Nếu bước tính lại lỗi, server trả `500 INTERNAL_ERROR` nhưng `timezone` và các field hợp lệ khác **đã được lưu**; gửi lại cùng `timezone` sẽ tính lại (idempotent).
+
+```json title="PATCH /v1/users/me — báo múi giờ"
+{ "timezone": "America/Los_Angeles" }
+```
+
 | Lỗi | Khi nào |
 | --- | --- |
 | `400 INVALID_FULL_NAME` | `details.field = "full_name"`: `null`, trống hoặc quá 300 ký tự. Cùng mã với đăng ký. |
 | `400 INVALID_DHARMA_NAME` | `details.field = "dharma_name"`, quá 255 ký tự. Cùng mã với đăng ký. |
-| `400 VALIDATION_ERROR` | Body rỗng, sai JSON, có field lạ (`email`, `phone_number`, `avatar_url`…). |
+| `400 VALIDATION_ERROR` | Body rỗng, sai JSON, có field lạ (`email`, `phone_number`, `avatar_url`…), hoặc `timezone` không dùng được (`details.field = "timezone"`). |
 | `400 INVALID_TEMPLE` | `details.field = "ordination_temple_id"`, id chùa không tồn tại. |
 
 ## Đặt hoặc đổi ảnh đại diện
@@ -206,6 +216,6 @@ Giới hạn tính theo **tài khoản**, không theo IP: tài khoản khác kh�
 | `401 UNAUTHORIZED` | Thiếu token, token sai hoặc hết hạn, hoặc gửi refresh token thay cho access token. |
 | `413 PAYLOAD_TOO_LARGE` | Body JSON vượt 1 MB (không liên quan đến dung lượng ảnh, vì ảnh không đi qua API). |
 | `429 RATE_LIMITED` | Vượt 10 request/phút của tài khoản. |
-| `500 INTERNAL_ERROR` | Lỗi nội bộ (cơ sở dữ liệu, hoặc storage khi xác nhận/gỡ ảnh). |
+| `500 INTERNAL_ERROR` | Lỗi nội bộ (cơ sở dữ liệu, storage khi xác nhận/gỡ ảnh, hoặc tính lại kế hoạch nhắc sau khi đã lưu `timezone`). |
 
 Xem thêm [Xử lý lỗi](/guides/error-handling/).
