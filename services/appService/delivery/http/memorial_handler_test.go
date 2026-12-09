@@ -64,14 +64,13 @@ func sampleMemorial() *domain.Memorial {
 	return &domain.Memorial{
 		ID: 9, UserID: 7, FullName: "Nguyễn Văn A", Relationship: domain.RelationshipFather,
 		DeathCalendar: domain.DeathCalendarLunar, DeathDate: &d, Note: &note,
-		Reminder:        &domain.Reminder{DaysBefore: 3, Time: "07:30", Timezone: "Asia/Ho_Chi_Minh"},
-		AddToOSReminder: true,
-		CreatedAt:       time.Date(2026, 10, 7, 1, 2, 3, 0, time.UTC), UpdatedAt: time.Date(2026, 10, 7, 1, 2, 3, 0, time.UTC),
+		Reminder:  &domain.Reminder{DaysBefore: 3, Time: "07:00"},
+		CreatedAt: time.Date(2026, 10, 7, 1, 2, 3, 0, time.UTC), UpdatedAt: time.Date(2026, 10, 7, 1, 2, 3, 0, time.UTC),
 	}
 }
 
 const fullBody = `{"full_name":"Nguyễn Văn A","relationship":"FATHER","death_calendar":"lunar","death_date":"2015-03-04",
-	"note":"nhớ ơn","reminder":{"days_before":3,"time":"07:30"},"add_to_os_reminder":true}`
+	"note":"nhớ ơn","reminder":{"days_before":3,"time":"07:00"}}`
 
 func TestMemorialHandler_Create_Success(t *testing.T) {
 	uc := new(mockMemorialUsecase)
@@ -88,15 +87,17 @@ func TestMemorialHandler_Create_Success(t *testing.T) {
 	assert.Contains(t, data, "death_day")
 	assert.Nil(t, data["photo_url"], "photo_url is always null until the photo feature exists")
 	assert.Contains(t, data, "photo_url")
-	assert.Equal(t, map[string]any{"days_before": float64(3), "time": "07:30", "timezone": "Asia/Ho_Chi_Minh"}, data["reminder"])
-	assert.Equal(t, true, data["add_to_os_reminder"])
+	assert.Equal(t, map[string]any{"days_before": float64(3), "time": "07:00"}, data["reminder"])
+	assert.NotContains(t, data, "add_to_os_reminder", "the OS flag was removed in v4.0")
+	assert.NotContains(t, data, "next_reminder_at", "derived fields never reach the API (AC17b)")
+	assert.NotContains(t, data, "next_anniversary_date")
 	assert.NotContains(t, data, "user_id", "the owner id is not part of the wire shape")
 
 	// The decoded request reached the use case with the owner from the claims.
 	in := uc.Calls[0].Arguments.Get(2).(domain.MemorialInput)
 	assert.Equal(t, "2015-03-04", in.DeathDate)
 	assert.Equal(t, 3, *in.Reminder.DaysBefore)
-	assert.True(t, in.AddToOSReminder)
+	assert.Equal(t, "07:00", in.Reminder.Time)
 }
 
 func TestMemorialHandler_Create_PartialDateAndNullsRoundTrip(t *testing.T) {
@@ -119,7 +120,7 @@ func TestMemorialHandler_Create_PartialDateAndNullsRoundTrip(t *testing.T) {
 	assert.Nil(t, data["note"])
 	assert.Nil(t, data["reminder"])
 	assert.Contains(t, data, "reminder")
-	assert.Equal(t, false, data["add_to_os_reminder"])
+	assert.NotContains(t, data, "add_to_os_reminder")
 }
 
 func TestMemorialHandler_Create_BadBodies(t *testing.T) {
@@ -127,6 +128,8 @@ func TestMemorialHandler_Create_BadBodies(t *testing.T) {
 		{"empty body", ``},
 		{"not json", `nope`},
 		{"unknown field", `{"full_name":"A","bogus":1}`},
+		{"removed field add_to_os_reminder", `{"full_name":"A","add_to_os_reminder":true}`},
+		{"removed field reminder.timezone", `{"full_name":"A","reminder":{"days_before":1,"time":"07:00","timezone":"Asia/Ho_Chi_Minh"}}`},
 		{"server-owned field photo_url", `{"full_name":"A","photo_url":"x"}`},
 		{"server-owned field id", `{"full_name":"A","id":5}`},
 		{"server-owned field user_id", `{"full_name":"A","user_id":5}`},

@@ -14,6 +14,9 @@ import (
 	"chjpcoj.com.innerlamp/services/appService/domain"
 )
 
+// nilPlan leaves next_* NULL; tests that do not exercise planning use it.
+func nilPlan(*domain.Memorial, *time.Location) (*domain.ReminderPlan, error) { return nil, nil }
+
 func intp(i int) *int       { return &i }
 func boolp(b bool) *bool    { return &b }
 func strp(s string) *string { return &s }
@@ -40,10 +43,9 @@ func TestMemorialRepository_CreateAndFind_FullDate(t *testing.T) {
 	in := fullDateMemorial(uid, "Nguyễn Văn A")
 	in.DeathCalendar = domain.DeathCalendarLunar // typed as lunar, stored as the solar date
 	in.Note = strp("nhớ ơn")
-	in.Reminder = &domain.Reminder{DaysBefore: 3, Time: "07:30", Timezone: "Asia/Ho_Chi_Minh"}
-	in.AddToOSReminder = true
+	in.Reminder = &domain.Reminder{DaysBefore: 3, Time: "07:30"}
 
-	created, err := repo.Create(ctx, in, 100)
+	created, err := repo.Create(ctx, in, 100, nilPlan)
 	require.NoError(t, err)
 	assert.NotZero(t, created.ID)
 	assert.False(t, created.CreatedAt.IsZero())
@@ -61,8 +63,7 @@ func TestMemorialRepository_CreateAndFind_FullDate(t *testing.T) {
 	assert.Nil(t, got.DeathLeapMonth, "year known: partial fields round-trip as nil")
 	assert.Equal(t, "nhớ ơn", *got.Note)
 	assert.Nil(t, got.PhotoObjectKey)
-	assert.Equal(t, domain.Reminder{DaysBefore: 3, Time: "07:30", Timezone: "Asia/Ho_Chi_Minh"}, *got.Reminder)
-	assert.True(t, got.AddToOSReminder)
+	assert.Equal(t, domain.Reminder{DaysBefore: 3, Time: "07:30"}, *got.Reminder)
 }
 
 func TestMemorialRepository_CreateAndFind_PartialDate(t *testing.T) {
@@ -74,7 +75,7 @@ func TestMemorialRepository_CreateAndFind_PartialDate(t *testing.T) {
 		UserID: uid, FullName: "Bà ngoại", Relationship: domain.RelationshipGrandmotherMaternal,
 		DeathCalendar: domain.DeathCalendarLunar, DeathDay: intp(15), DeathMonth: intp(7), DeathLeapMonth: boolp(true),
 	}
-	created, err := repo.Create(ctx, in, 100)
+	created, err := repo.Create(ctx, in, 100, nilPlan)
 	require.NoError(t, err)
 
 	got, err := repo.FindByIDAndUser(ctx, created.ID, uid)
@@ -85,7 +86,7 @@ func TestMemorialRepository_CreateAndFind_PartialDate(t *testing.T) {
 	assert.True(t, *got.DeathLeapMonth)
 	assert.Nil(t, got.Note, "no note round-trips as nil")
 	assert.Nil(t, got.Reminder, "no reminder round-trips as nil")
-	assert.False(t, got.AddToOSReminder)
+	assert.Nil(t, got.Plan, "no reminder has no plan")
 }
 
 func TestMemorialRepository_FindByIDAndUser_NotFound(t *testing.T) {
@@ -93,7 +94,7 @@ func TestMemorialRepository_FindByIDAndUser_NotFound(t *testing.T) {
 	ctx := context.Background()
 	owner := insertUser(t, db, "0900000001", "a@example.com")
 	other := insertUser(t, db, "0900000002", "b@example.com")
-	created, err := repo.Create(ctx, fullDateMemorial(owner, "A"), 100)
+	created, err := repo.Create(ctx, fullDateMemorial(owner, "A"), 100, nilPlan)
 	require.NoError(t, err)
 
 	_, err = repo.FindByIDAndUser(ctx, created.ID+1000, owner)
@@ -109,11 +110,11 @@ func TestMemorialRepository_ListByUser(t *testing.T) {
 	owner := insertUser(t, db, "0900000001", "a@example.com")
 	other := insertUser(t, db, "0900000002", "b@example.com")
 
-	first, err := repo.Create(ctx, fullDateMemorial(owner, "first"), 100)
+	first, err := repo.Create(ctx, fullDateMemorial(owner, "first"), 100, nilPlan)
 	require.NoError(t, err)
-	second, err := repo.Create(ctx, fullDateMemorial(owner, "second"), 100)
+	second, err := repo.Create(ctx, fullDateMemorial(owner, "second"), 100, nilPlan)
 	require.NoError(t, err)
-	_, err = repo.Create(ctx, fullDateMemorial(other, "not mine"), 100)
+	_, err = repo.Create(ctx, fullDateMemorial(other, "not mine"), 100, nilPlan)
 	require.NoError(t, err)
 
 	got, err := repo.ListByUser(ctx, owner)
@@ -132,7 +133,7 @@ func TestMemorialRepository_Update(t *testing.T) {
 	ctx := context.Background()
 	owner := insertUser(t, db, "0900000001", "a@example.com")
 	other := insertUser(t, db, "0900000002", "b@example.com")
-	created, err := repo.Create(ctx, fullDateMemorial(owner, "Old name"), 100)
+	created, err := repo.Create(ctx, fullDateMemorial(owner, "Old name"), 100, nilPlan)
 	require.NoError(t, err)
 	// Put a photo key in place directly: Update must not touch it.
 	_, err = db.Exec(ctx, `UPDATE memorials SET photo_object_key = 'k' WHERE id = $1`, created.ID)
@@ -143,16 +144,16 @@ func TestMemorialRepository_Update(t *testing.T) {
 			ID: created.ID, UserID: owner, FullName: "New name", Relationship: domain.RelationshipMother,
 			DeathCalendar: domain.DeathCalendarLunar, DeathDay: intp(1), DeathMonth: intp(1), DeathLeapMonth: boolp(false),
 			Note:     strp("n"),
-			Reminder: &domain.Reminder{DaysBefore: 0, Time: "00:00", Timezone: "UTC"},
+			Reminder: &domain.Reminder{DaysBefore: 0, Time: "07:00"},
 		}
-		got, err := repo.Update(ctx, upd)
+		got, err := repo.Update(ctx, upd, nilPlan)
 
 		require.NoError(t, err)
 		assert.Equal(t, "New name", got.FullName)
 		assert.Equal(t, domain.RelationshipMother, got.Relationship)
 		assert.Nil(t, got.DeathDate, "switched to the year-unknown form")
 		assert.Equal(t, 1, *got.DeathDay)
-		assert.Equal(t, domain.Reminder{DaysBefore: 0, Time: "00:00", Timezone: "UTC"}, *got.Reminder)
+		assert.Equal(t, domain.Reminder{DaysBefore: 0, Time: "07:00"}, *got.Reminder)
 		assert.Equal(t, owner, got.UserID)
 		assert.True(t, got.CreatedAt.Equal(created.CreatedAt), "created_at is not touched")
 		assert.False(t, got.UpdatedAt.Before(created.UpdatedAt))
@@ -163,7 +164,7 @@ func TestMemorialRepository_Update(t *testing.T) {
 	t.Run("another user cannot update it", func(t *testing.T) {
 		upd := fullDateMemorial(other, "Hijacked")
 		upd.ID = created.ID
-		_, err := repo.Update(ctx, upd)
+		_, err := repo.Update(ctx, upd, nilPlan)
 		assert.ErrorIs(t, err, domain.ErrMemorialNotFound)
 
 		got, err := repo.FindByIDAndUser(ctx, created.ID, owner)
@@ -177,7 +178,7 @@ func TestMemorialRepository_Delete(t *testing.T) {
 	ctx := context.Background()
 	owner := insertUser(t, db, "0900000001", "a@example.com")
 	other := insertUser(t, db, "0900000002", "b@example.com")
-	created, err := repo.Create(ctx, fullDateMemorial(owner, "A"), 100)
+	created, err := repo.Create(ctx, fullDateMemorial(owner, "A"), 100, nilPlan)
 	require.NoError(t, err)
 
 	_, err = repo.Delete(ctx, created.ID, other)
@@ -201,13 +202,13 @@ func TestMemorialRepository_Create_LimitIsPerUser(t *testing.T) {
 	b := insertUser(t, db, "0900000002", "b@example.com")
 
 	for i := 0; i < 2; i++ {
-		_, err := repo.Create(ctx, fullDateMemorial(a, fmt.Sprint("m", i)), 2)
+		_, err := repo.Create(ctx, fullDateMemorial(a, fmt.Sprint("m", i)), 2, nilPlan)
 		require.NoError(t, err)
 	}
-	_, err := repo.Create(ctx, fullDateMemorial(a, "third"), 2)
+	_, err := repo.Create(ctx, fullDateMemorial(a, "third"), 2, nilPlan)
 	assert.ErrorIs(t, err, domain.ErrMemorialLimitReached)
 
-	_, err = repo.Create(ctx, fullDateMemorial(b, "other user is unaffected"), 2)
+	_, err = repo.Create(ctx, fullDateMemorial(b, "other user is unaffected"), 2, nilPlan)
 	require.NoError(t, err)
 
 	got, err := repo.ListByUser(ctx, a)
@@ -227,7 +228,7 @@ func TestMemorialRepository_Create_ConcurrentCannotExceedLimit(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			_, err := repo.Create(ctx, fullDateMemorial(uid, fmt.Sprint("m", i)), max)
+			_, err := repo.Create(ctx, fullDateMemorial(uid, fmt.Sprint("m", i)), max, nilPlan)
 			results <- err
 		}(i)
 	}
@@ -254,34 +255,41 @@ func TestMemorialRepository_Create_ConcurrentCannotExceedLimit(t *testing.T) {
 }
 
 // The database must refuse data the use case would have rejected, so a bug above
-// it cannot store an impossible row.
+// it cannot store an impossible row. Each case names the constraint it must hit:
+// a bare assert.Error would also pass on "column does not exist".
 func TestMemorialRepository_DBConstraints(t *testing.T) {
 	_, db := newMemorialRepo(t)
 	ctx := context.Background()
 	uid := insertUser(t, db, "0900000001", "a@example.com")
 
-	const base = `INSERT INTO memorials (user_id, full_name, relationship, death_calendar, death_date, death_day, death_month, death_leap_month, reminder_days_before, reminder_time, reminder_timezone, add_to_os_reminder) VALUES ($1, 'x', %s)`
+	const base = `INSERT INTO memorials (user_id, full_name, relationship, death_calendar, death_date,
+		death_day, death_month, death_leap_month, reminder_days_before, reminder_time,
+		next_reminder_at, next_anniversary_date) VALUES ($1, 'x', %s)`
 	tests := []struct {
-		name string
-		sql  string
+		name       string
+		values     string
+		constraint string
 	}{
-		{"unknown relationship", `'UNCLE', 'solar', '2015-03-04', NULL, NULL, NULL, NULL, NULL, NULL, false`},
-		{"unknown calendar", `'FATHER', 'gregorian', '2015-03-04', NULL, NULL, NULL, NULL, NULL, NULL, false`},
-		{"death_date before 1900", `'FATHER', 'solar', '1899-12-31', NULL, NULL, NULL, NULL, NULL, NULL, false`},
-		{"both forms at once", `'FATHER', 'lunar', '2015-03-04', 1, 1, false, NULL, NULL, NULL, false`},
-		{"neither form", `'FATHER', 'lunar', NULL, NULL, NULL, NULL, NULL, NULL, NULL, false`},
-		{"partial form without leap flag", `'FATHER', 'lunar', NULL, 1, 1, NULL, NULL, NULL, NULL, false`},
-		{"leap month on solar", `'FATHER', 'solar', NULL, 1, 1, true, NULL, NULL, NULL, false`},
-		{"lunar day 31", `'FATHER', 'lunar', NULL, 31, 1, false, NULL, NULL, NULL, false`},
-		{"month 13", `'FATHER', 'lunar', NULL, 1, 13, false, NULL, NULL, NULL, false`},
-		{"reminder days 31", `'FATHER', 'solar', '2015-03-04', NULL, NULL, NULL, 31, '07:30', 'UTC', false`},
-		{"reminder half set", `'FATHER', 'solar', '2015-03-04', NULL, NULL, NULL, 3, NULL, NULL, false`},
-		{"OS reminder without reminder", `'FATHER', 'solar', '2015-03-04', NULL, NULL, NULL, NULL, NULL, NULL, true`},
+		{"unknown relationship", `'UNCLE', 'solar', '2015-03-04', NULL, NULL, NULL, NULL, NULL, NULL, NULL`, "chk_memorials_relationship"},
+		{"unknown calendar", `'FATHER', 'x', '2015-03-04', NULL, NULL, NULL, NULL, NULL, NULL, NULL`, "chk_memorials_death_calendar"},
+		{"death_date before 1900", `'FATHER', 'solar', '1899-12-31', NULL, NULL, NULL, NULL, NULL, NULL, NULL`, "chk_memorials_death_date_min"},
+		{"both forms at once", `'FATHER', 'lunar', '2015-03-04', 1, 1, false, NULL, NULL, NULL, NULL`, "chk_memorials_death_form"},
+		{"neither form", `'FATHER', 'lunar', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL`, "chk_memorials_death_form"},
+		{"partial form without leap flag", `'FATHER', 'lunar', NULL, 1, 1, NULL, NULL, NULL, NULL, NULL`, "chk_memorials_death_form"},
+		{"leap month on solar", `'FATHER', 'solar', NULL, 1, 1, true, NULL, NULL, NULL, NULL`, "chk_memorials_leap_is_lunar"},
+		{"lunar day 31", `'FATHER', 'lunar', NULL, 31, 1, false, NULL, NULL, NULL, NULL`, "chk_memorials_lunar_day"},
+		{"month 13", `'FATHER', 'lunar', NULL, 1, 13, false, NULL, NULL, NULL, NULL`, "chk_memorials_death_month"},
+		{"reminder days 31", `'FATHER', 'solar', '2015-03-04', NULL, NULL, NULL, 31, '07:00', NULL, NULL`, "chk_memorials_reminder_days"},
+		{"reminder half set", `'FATHER', 'solar', '2015-03-04', NULL, NULL, NULL, 3, NULL, NULL, NULL`, "chk_memorials_reminder_all_or_none"},
+		{"plan without a reminder", `'FATHER', 'solar', '2015-03-04', NULL, NULL, NULL, NULL, NULL, now(), current_date`, "chk_memorials_plan_needs_reminder"},
+		{"plan missing the anniversary date", `'FATHER', 'solar', '2015-03-04', NULL, NULL, NULL, 3, '07:00', now(), NULL`, "chk_memorials_plan_pair"},
+		{"plan missing the reminder instant", `'FATHER', 'solar', '2015-03-04', NULL, NULL, NULL, 3, '07:00', NULL, current_date`, "chk_memorials_plan_pair"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := db.Exec(ctx, fmt.Sprintf(base, tt.sql), uid)
-			assert.Error(t, err)
+			_, err := db.Exec(ctx, fmt.Sprintf(base, tt.values), uid)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tt.constraint)
 		})
 	}
 }
@@ -290,7 +298,7 @@ func TestMemorialRepository_DeletingUserDeletesMemorials(t *testing.T) {
 	repo, db := newMemorialRepo(t)
 	ctx := context.Background()
 	uid := insertUser(t, db, "0900000001", "a@example.com")
-	_, err := repo.Create(ctx, fullDateMemorial(uid, "A"), 100)
+	_, err := repo.Create(ctx, fullDateMemorial(uid, "A"), 100, nilPlan)
 	require.NoError(t, err)
 
 	_, err = db.Exec(ctx, `DELETE FROM users WHERE id = $1`, uid)

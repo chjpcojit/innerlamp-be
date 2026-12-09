@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"image"
@@ -12,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -107,7 +109,6 @@ type memorialData struct {
 	Note           *string        `json:"note"`
 	PhotoURL       *string        `json:"photo_url"`
 	Reminder       map[string]any `json:"reminder"`
-	AddToOS        bool           `json:"add_to_os_reminder"`
 }
 
 // TestMemorialFlow_E2E drives the sổ giỗ chạp spec (docs/specs/features/memorial/,
@@ -118,7 +119,7 @@ type memorialData struct {
 // real users and real DB rows, the 100-per-user cap from the running config,
 // and the photo round trip through the storage emulator.
 func TestMemorialFlow_E2E(t *testing.T) {
-	baseURL, client := newE2EServer(t)
+	baseURL, client, db := newE2EServerWithDB(t)
 	api := &apiClient{t: t, baseURL: baseURL, http: client}
 
 	routes := []struct{ method, path string }{
@@ -164,8 +165,7 @@ func TestMemorialFlow_E2E(t *testing.T) {
 		full := memorialBody("Nguyễn Văn A")
 		full["death_calendar"] = "lunar" // typed as lunar; the client already converted to solar
 		full["note"] = "nhớ ơn"
-		full["reminder"] = map[string]any{"days_before": 3, "time": "07:30"}
-		full["add_to_os_reminder"] = true
+		full["reminder"] = map[string]any{"days_before": 3, "time": "07:00"}
 		res := api.do(http.MethodPost, "/v1/memorials", full, tok)
 		require.Equal(t, http.StatusCreated, res.status, res.raw)
 		var first memorialData
@@ -176,8 +176,15 @@ func TestMemorialFlow_E2E(t *testing.T) {
 		assert.Equal(t, "lunar", first.DeathCalendar)
 		assert.Nil(t, first.DeathDay)
 		assert.Nil(t, first.PhotoURL, "a new entry has no photo")
-		assert.Equal(t, map[string]any{"days_before": float64(3), "time": "07:30", "timezone": "Asia/Ho_Chi_Minh"}, first.Reminder)
-		assert.True(t, first.AddToOS)
+		assert.Equal(t, map[string]any{"days_before": float64(3), "time": "07:00"}, first.Reminder)
+
+		// AC34: the plan is written in the same transaction and never exposed.
+		var nextAt, nextDate time.Time
+		require.NoError(t, db.QueryRow(context.Background(),
+			`SELECT next_reminder_at, next_anniversary_date FROM memorials WHERE id = $1`, first.ID).
+			Scan(&nextAt, &nextDate))
+		assert.False(t, nextDate.IsZero(), "a reminder has a plan")
+		assert.True(t, nextAt.Equal(nextDate.AddDate(0, 0, -3)), "07:00 +07:00 is 00:00 UTC, three days before")
 
 		// A year-unknown lunar date in a leap month.
 		res = api.do(http.MethodPost, "/v1/memorials", map[string]any{
@@ -226,7 +233,29 @@ func TestMemorialFlow_E2E(t *testing.T) {
 		assert.Equal(t, 4, *updated.DeathDay)
 		assert.Nil(t, updated.Note, "replacement: an omitted note is cleared")
 		assert.Nil(t, updated.Reminder)
-		assert.False(t, updated.AddToOS)
+		var nullAt, nullDate *time.Time
+		require.NoError(t, db.QueryRow(context.Background(),
+			`SELECT next_reminder_at, next_anniversary_date FROM memorials WHERE id = $1`, first.ID).
+			Scan(&nullAt, &nullDate))
+		assert.Nil(t, nullAt, "AC35: no reminder clears the plan")
+		assert.Nil(t, nullDate)
+
+		// A new choice set through PUT is planned too (AC34).
+		res = api.do(http.MethodPut, fmt.Sprintf("/v1/memorials/%d", first.ID), map[string]any{
+			"full_name": "Nguyễn Văn B", "relationship": "SPOUSE", "death_calendar": "solar", "death_day": 4, "death_month": 3,
+			"reminder": map[string]any{"days_before": 7, "time": "19:00"},
+		}, tok)
+		require.Equal(t, http.StatusOK, res.status, res.raw)
+		var replanned memorialData
+		res.data(&replanned)
+		assert.Equal(t, map[string]any{"days_before": float64(7), "time": "19:00"}, replanned.Reminder)
+		require.NoError(t, db.QueryRow(context.Background(),
+			`SELECT next_reminder_at, next_anniversary_date FROM memorials WHERE id = $1`, first.ID).
+			Scan(&nextAt, &nextDate))
+		vietnam, err := time.LoadLocation("Asia/Ho_Chi_Minh")
+		require.NoError(t, err)
+		assert.Equal(t, 19, nextAt.In(vietnam).Hour())
+		assert.Equal(t, nextDate.AddDate(0, 0, -7).Format("2006-01-02"), nextAt.In(vietnam).Format("2006-01-02"))
 
 		// AC22 + AC24: delete, then it is gone and a second delete is 404.
 		res = api.do(http.MethodDelete, fmt.Sprintf("/v1/memorials/%d", first.ID), nil, tok)
@@ -296,8 +325,9 @@ func TestMemorialFlow_E2E(t *testing.T) {
 			{"bad relationship", with("relationship", "UNCLE"), "relationship"},
 			{"bad calendar", with("death_calendar", "x"), "death_calendar"},
 			{"future death_date", with("death_date", "2999-01-01"), "death_date"},
-			{"reminder out of range", with("reminder", map[string]any{"days_before": 31, "time": "07:30"}), "reminder.days_before"},
-			{"OS flag without reminder", with("add_to_os_reminder", true), "add_to_os_reminder"},
+			{"reminder lead not a choice", with("reminder", map[string]any{"days_before": 31, "time": "07:00"}), "reminder.days_before"},
+			{"removed OS flag", with("add_to_os_reminder", true), "add_to_os_reminder"},
+			{"removed reminder timezone", with("reminder", map[string]any{"days_before": 1, "time": "07:00", "timezone": "Asia/Ho_Chi_Minh"}), "timezone"},
 		}
 		for _, tc := range cases {
 			res := api.do(http.MethodPost, "/v1/memorials", tc.body, tok)
@@ -306,7 +336,7 @@ func TestMemorialFlow_E2E(t *testing.T) {
 			assert.Equal(t, tc.field, res.details()["field"], tc.name)
 		}
 
-		for _, k := range []string{"photo_url", "id", "user_id", "created_at"} {
+		for _, k := range []string{"photo_url", "id", "user_id", "created_at", "next_reminder_at", "next_anniversary_date"} {
 			res := api.do(http.MethodPost, "/v1/memorials", with(k, "x"), tok)
 			assert.Equal(t, http.StatusBadRequest, res.status, "server-owned field %s must be rejected: %s", k, res.raw)
 		}

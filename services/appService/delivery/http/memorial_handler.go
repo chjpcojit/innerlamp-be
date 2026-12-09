@@ -53,55 +53,52 @@ func (h *MemorialHandler) WithPhotoLimit(maxBytes int64) *MemorialHandler {
 	return h
 }
 
-// reminderRequest / reminderResponse are the reminder object on the wire.
-// In a request, days_before is a pointer so a missing value is not read as 0 and
-// timezone may be omitted.
+// reminderRequest / reminderResponse are the reminder object on the wire (v4.0).
+// In a request, days_before is a pointer so a missing value is not read as 0.
+// The time zone is no longer accepted here: it belongs to the account and is
+// reported through the profile route.
 type reminderRequest struct {
 	DaysBefore *int   `json:"days_before"`
 	Time       string `json:"time"`
-	Timezone   string `json:"timezone"`
 }
 
 type reminderResponse struct {
 	DaysBefore int    `json:"days_before"`
 	Time       string `json:"time"`
-	Timezone   string `json:"timezone"`
 }
 
 // memorialRequest is the body of POST and PUT. Server-owned fields (id,
 // photo_url, timestamps) are deliberately absent, so the strict decoder rejects
 // them as unknown fields.
 type memorialRequest struct {
-	FullName        string           `json:"full_name"`
-	Relationship    string           `json:"relationship"`
-	DeathCalendar   string           `json:"death_calendar"`
-	DeathDate       *string          `json:"death_date"`
-	DeathDay        *int             `json:"death_day"`
-	DeathMonth      *int             `json:"death_month"`
-	DeathLeapMonth  *bool            `json:"death_leap_month"`
-	Note            *string          `json:"note"`
-	Reminder        *reminderRequest `json:"reminder"`
-	AddToOSReminder bool             `json:"add_to_os_reminder"`
+	FullName       string           `json:"full_name"`
+	Relationship   string           `json:"relationship"`
+	DeathCalendar  string           `json:"death_calendar"`
+	DeathDate      *string          `json:"death_date"`
+	DeathDay       *int             `json:"death_day"`
+	DeathMonth     *int             `json:"death_month"`
+	DeathLeapMonth *bool            `json:"death_leap_month"`
+	Note           *string          `json:"note"`
+	Reminder       *reminderRequest `json:"reminder"`
 }
 
 // memorialResponse is the Memorial wire shape. Optional values are JSON null,
 // never absent or empty strings. photo_url is always null until the photo
 // feature exists (TD-001, memorial; tasks.md Phase 6).
 type memorialResponse struct {
-	ID              int64             `json:"id"`
-	FullName        string            `json:"full_name"`
-	Relationship    string            `json:"relationship"`
-	DeathDate       *string           `json:"death_date"`
-	DeathCalendar   string            `json:"death_calendar"`
-	DeathDay        *int              `json:"death_day"`
-	DeathMonth      *int              `json:"death_month"`
-	DeathLeapMonth  *bool             `json:"death_leap_month"`
-	Note            *string           `json:"note"`
-	PhotoURL        *string           `json:"photo_url"`
-	Reminder        *reminderResponse `json:"reminder"`
-	AddToOSReminder bool              `json:"add_to_os_reminder"`
-	CreatedAt       time.Time         `json:"created_at"`
-	UpdatedAt       time.Time         `json:"updated_at"`
+	ID             int64             `json:"id"`
+	FullName       string            `json:"full_name"`
+	Relationship   string            `json:"relationship"`
+	DeathDate      *string           `json:"death_date"`
+	DeathCalendar  string            `json:"death_calendar"`
+	DeathDay       *int              `json:"death_day"`
+	DeathMonth     *int              `json:"death_month"`
+	DeathLeapMonth *bool             `json:"death_leap_month"`
+	Note           *string           `json:"note"`
+	PhotoURL       *string           `json:"photo_url"`
+	Reminder       *reminderResponse `json:"reminder"`
+	CreatedAt      time.Time         `json:"created_at"`
+	UpdatedAt      time.Time         `json:"updated_at"`
 }
 
 type memorialListResponse struct {
@@ -113,14 +110,14 @@ func newMemorialResponse(m *domain.Memorial) memorialResponse {
 	r := memorialResponse{
 		ID: m.ID, FullName: m.FullName, Relationship: string(m.Relationship), DeathCalendar: string(m.DeathCalendar),
 		DeathDay: m.DeathDay, DeathMonth: m.DeathMonth, DeathLeapMonth: m.DeathLeapMonth, Note: m.Note,
-		AddToOSReminder: m.AddToOSReminder, PhotoURL: m.PhotoURL, CreatedAt: m.CreatedAt, UpdatedAt: m.UpdatedAt,
+		PhotoURL: m.PhotoURL, CreatedAt: m.CreatedAt, UpdatedAt: m.UpdatedAt,
 	}
 	if m.DeathDate != nil {
 		d := m.DeathDate.Format(time.DateOnly)
 		r.DeathDate = &d
 	}
 	if m.Reminder != nil {
-		r.Reminder = &reminderResponse{DaysBefore: m.Reminder.DaysBefore, Time: m.Reminder.Time, Timezone: m.Reminder.Timezone}
+		r.Reminder = &reminderResponse{DaysBefore: m.Reminder.DaysBefore, Time: m.Reminder.Time}
 	}
 	return r
 }
@@ -129,14 +126,14 @@ func (req memorialRequest) toInput() domain.MemorialInput {
 	in := domain.MemorialInput{
 		FullName: req.FullName, Relationship: req.Relationship, DeathCalendar: req.DeathCalendar,
 		DeathDay: req.DeathDay, DeathMonth: req.DeathMonth, DeathLeapMonth: req.DeathLeapMonth,
-		Note: req.Note, AddToOSReminder: req.AddToOSReminder,
+		Note: req.Note,
 	}
 	if req.DeathDate != nil {
 		in.DeathDate = *req.DeathDate
 	}
 	if req.Reminder != nil {
 		in.Reminder = &domain.ReminderInput{
-			DaysBefore: req.Reminder.DaysBefore, Time: req.Reminder.Time, Timezone: req.Reminder.Timezone,
+			DaysBefore: req.Reminder.DaysBefore, Time: req.Reminder.Time,
 		}
 	}
 	return in

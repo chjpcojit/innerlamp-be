@@ -15,8 +15,8 @@ type MockMemorialRepository struct {
 }
 
 // Create mocks the Create method.
-func (m *MockMemorialRepository) Create(ctx context.Context, mem *Memorial, max int) (*Memorial, error) {
-	args := m.Called(ctx, mem, max)
+func (m *MockMemorialRepository) Create(ctx context.Context, mem *Memorial, max int, plan PlanFunc) (*Memorial, error) {
+	args := m.Called(ctx, mem, max, plan)
 	if r := args.Get(0); r != nil {
 		return r.(*Memorial), args.Error(1)
 	}
@@ -42,12 +42,18 @@ func (m *MockMemorialRepository) FindByIDAndUser(ctx context.Context, id, userID
 }
 
 // Update mocks the Update method.
-func (m *MockMemorialRepository) Update(ctx context.Context, mem *Memorial) (*Memorial, error) {
-	args := m.Called(ctx, mem)
+func (m *MockMemorialRepository) Update(ctx context.Context, mem *Memorial, plan PlanFunc) (*Memorial, error) {
+	args := m.Called(ctx, mem, plan)
 	if r := args.Get(0); r != nil {
 		return r.(*Memorial), args.Error(1)
 	}
 	return nil, args.Error(1)
+}
+
+// ReplanUser mocks the ReplanUser method.
+func (m *MockMemorialRepository) ReplanUser(ctx context.Context, userID int64, plan PlanFunc) error {
+	args := m.Called(ctx, userID, plan)
+	return args.Error(0)
 }
 
 // Delete mocks the Delete method.
